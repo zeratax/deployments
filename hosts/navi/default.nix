@@ -36,14 +36,41 @@ in
 
   networking.hostName = "navi";
 
+  # Mostly plugged in: keep the battery between 40 and 80 % (thinkpad_acpi thresholds).
+  # udev, not tmpfiles: BAT0 shows up after tmpfiles-setup has already run.
+  services.udev.extraRules = ''
+    SUBSYSTEM=="power_supply", KERNEL=="BAT0", ATTR{charge_control_start_threshold}="40", ATTR{charge_control_end_threshold}="80"
+  '';
+
+  # Remote access. Upgraded in place from 21.05, so motoko (and its home) stays until
+  # ~/sync replication is confirmed. jonaa starts without a password (key login only); set
+  # one with `sudo passwd jonaa` (users are mutable, so it sticks).
+  services.openssh = {
+    enable = lib.mkForce true;
+    settings.PasswordAuthentication = false;
+  };
+  users.users.jonaa = {
+    initialPassword = lib.mkForce null;
+    openssh.authorizedKeys.keys = [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOKkOZNideZQpc+HVcPt/UcAyOMYAuMNuCK5JZ/kxm8w jonaa@surface"
+    ];
+  };
+  users.users.motoko = {
+    isNormalUser = true;
+    extraGroups = [ "wheel" "networkmanager" ];
+    openssh.authorizedKeys.keys = [
+      "ssh-rsa AAAAB3NzaC1yc2EAAAABJQAAAQEA5K62E/ZFLEOIQmzKClxVAP5GmR+6ir+hWxPxK9XfvMZtTtCcnhXBnXNfQlSrX301INy9DiVfN+bRYHS3LU7TUfEcd6E5iwCOH6o9nRVZS7IkJDN/cw0m3co7cFeoayNZylIeACVfM7DwBjzzOXMV3T4hN5LbHkpv63CNTTTQqBaak+CZBQFmzMgIYGiEAi5a3yzZFpVh46JkaasDO2C9SfTNBIuCfaUIAbMbXb09B6FsirBdhndEI2fpT+1jYM0PUeqnxDbYuv5UDwDgKADo/HBAid1X4srJZzMjcnFjtwrazk3/DzyICnZM4R6xuw4cOYiDgfbfYsLYaT70YqFPUw=="
+    ];
+  };
+
   boot = {
     loader = {
-      systemd-boot.enable = false;
+      # Stay on the existing systemd-boot for the remote in-place upgrade. Switch to Limine +
+      # secure-boot auto-enroll when someone is at the machine (firmware is in user mode, not
+      # setup mode, so auto-enroll needs a BIOS key reset first).
+      systemd-boot.enable = true;
+      systemd-boot.configurationLimit = 10;
       efi.canTouchEfiVariables = true;
-      limine.enable = true;
-      limine.secureBoot.enable = true;
-      limine.secureBoot.autoGenerateKeys = true;
-      limine.secureBoot.autoEnrollKeys.enable = true;
       timeout = 3;
     };
     initrd.systemd.enable = true;
