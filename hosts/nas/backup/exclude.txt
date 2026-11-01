@@ -1,0 +1,30 @@
+# tier-1 backup excludes (restic exclude-file; '#' = comment)
+/volume2/docker/restic/backup.key
+/volume2/docker/restic/backup.log
+**/node_modules
+**/__pycache__
+**/.cache
+**/*.part
+**/*.tmp
+**/@eaDir
+.DS_Store
+/volume2/docker/restic/cache
+
+# home dir: whole-home backup since 2026-08-04 — exclude state/caches, keep configs+keys
+/volume1/@home/jonaa/#recycle
+/volume1/@home/jonaa/.cache
+/volume1/@home/jonaa/.npm
+/volume1/@home/jonaa/.npm-global
+/volume1/@home/jonaa/.local/state/nix
+/volume1/@home/jonaa/.terminfo
+/volume1/@home/jonaa/.megaCmd
+**/.venv
+
+# Downloaded media living inside project dirs (2026-08-05). The whole-home switch on
+# 08-04 swept these in and the first run tried to push ~450 GiB onto the SMR USB at
+# ~4 MB/s. Re-downloadable, same rule as /volume1/Media. The CODE in these projects is
+# still backed up — only the output dirs are skipped.
+# ⚠ Watch for new ones: the downloader projects (patreon-dl, fansly-downloader-ng,
+# hotaudio, audiochan, opforjellyfin) can all grow an output dir like these.
+/volume1/@home/jonaa/projects/of-dl/run
+/volume1/@home/jonaa/projects/beautyfulaudio/audio

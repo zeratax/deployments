@@ -1,0 +1,63 @@
+# The ported UGOS restic scripts as store packages. A function (not inlined in default.nix) so
+# test.nix can build the very same scripts around a fake `docker`.
+{
+  pkgs,
+  # CLI used for `docker exec ... pg_dumpall`. default.nix passes the daemon's own package.
+  docker,
+  systemd ? pkgs.systemd,
+}:
+let
+  mkScript =
+    args:
+    pkgs.writeShellApplication (
+      {
+        # The scripts capture every step's exit code by hand (rc=$?, fr=$?, ...), so no errexit.
+        bashOptions = [
+          "nounset"
+          "pipefail"
+        ];
+        # Only the declared tools on PATH: a missing runtime input has to fail in test.nix, not on
+        # the NAS at 03:30.
+        inheritPath = false;
+      }
+      // args
+    );
+in
+{
+  restic-backup = mkScript {
+    name = "restic-backup";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.restic
+      pkgs.util-linux # blkid, findmnt, mount
+      pkgs.procps # pgrep
+      systemd # systemctl is-active restic-offsite.service
+      pkgs.python3 # sqlite3 .backup() of archive.db + status.json (stdlib only)
+      docker
+    ];
+    # The exclude list lives in the repo now; /volume2/docker/restic/exclude.txt is no longer read.
+    runtimeEnv.EXCLUDE_FILE = "${./exclude.txt}";
+    text = builtins.readFile ./backup.sh;
+  };
+
+  restic-offsite-copy = mkScript {
+    name = "restic-offsite-copy";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.restic
+      pkgs.util-linux
+      pkgs.openssh # restic's sftp.command is plain `ssh`
+    ];
+    text = builtins.readFile ./offsite-copy.sh;
+  };
+
+  restic-offsite-prune = mkScript {
+    name = "restic-offsite-prune";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.restic
+      pkgs.openssh
+    ];
+    text = builtins.readFile ./offsite-prune.sh;
+  };
+}
