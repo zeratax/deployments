@@ -1,13 +1,18 @@
-# checks.x86_64-linux.nas-base: users.nix + storage.nix + samba.nix on a replica of the
-# NAS disk stack (README.md §Storage stack), walked through the phase-4 story:
-#   1. first boot, no pools yet: boot completes; provision the replica with the production
-#      ids/names/UUIDs and set the UGACL bit on both pools, as UGOS has them
-#   2. reboot: md/LVM come up, the stock kernel refuses both pools, the box still boots,
-#      and nothing (Samba, btrbk, scrub, jonaa's user manager) touches the empty mounts
+# checks.x86_64-linux.nas-base: users.nix + storage.nix (+ notify.nix) + samba.nix on a
+# replica of the NAS disk stack (README.md §Storage stack), through the phase-4 story:
+#   1. first boot, no pools: provision the replica with the production ids/names/UUIDs,
+#      UGOS-style root:root leftovers and a stray array, then set the UGACL bit
+#   2. reboot: md/LVM come up in stage 2, the stock kernel refuses both pools, the box
+#      boots, nothing touches or remounts the empty mount points, Jona is told
 #   3. clear the bit by hand and mount: share/home roots fixed; reboot: everything up
-#   4. Samba access matrix, force user, recycle bin; btrbk; scrub; mdadm event logging
+#   4. recycle guard, ownership normalization, Samba matrix, LAN-only binding, Requisite
+#      (an unmounted pool stays unmounted), notifications, btrbk, scrub, md check
+#   5. a dead md1 member: md1 starts degraded in stage 2, pool1 mounts, one alert
+# The test script itself is ./base.py.
 { pkgs, inputs }:
 let
+  sshKeys = import (pkgs.path + "/nixos/tests/ssh-keys.nix") pkgs;
+
   # Runs inside the VM on the first boot. Device names are by-id (virtio serials), the
   # rest (md/LVM/btrfs names, UUIDs, labels, flags) is copied from production.
   provision = pkgs.writeShellScript "provision-nas-replica" ''
@@ -32,6 +37,12 @@ let
       --uuid=fb3d12fc:aa3e0f6b:8b45542f:e2c01069 \
       --name=NAS:UGREEN-DATA-x86_64-53AA08 --homehost=NAS \
       /dev/disk/by-id/virtio-nvme1-part2
+    # A stray array on another disk, even named as local to this host: AUTO -all must
+    # never assemble it (right after the stop below, udev already tries).
+    mdadm --create /dev/md9 --run --force --level=1 --raid-devices=1 --metadata=1.2 \
+      --uuid=0badc0de:00000000:00000000:00000001 --homehost=nas --name=nas:stray \
+      /dev/disk/by-id/virtio-stray1
+    mdadm --stop /dev/md9
     udevadm settle
 
     pvcreate /dev/md1
@@ -67,15 +78,40 @@ let
     btrfs subvolume create @home
     btrfs subvolume create @home/jonaa
     btrfs subvolume create @home/ingo
-    mkdir -p @home/jonaa/.config/systemd/user
+    mkdir @home/jonaa/sub
     echo jonaa > @home/jonaa/notes.txt
+    echo doc > @home/jonaa/sub/doc.txt
     echo ingo > @home/ingo/notes.txt
-    # Contents are plain POSIX: jonaa:admin 0770; homes as measured on UGOS.
+    # Mostly plain POSIX: jonaa:admin 0770; homes as measured on UGOS.
     chown -R 1000:10 $shares @home/jonaa
     chmod -R 0770 $shares
     chmod 0700 @home/jonaa
     chown -R 1001:10 @home/ingo
     chmod -R 0770 @home/ingo
+
+    # What UGOS's Samba left behind for @admin (`admin users`, i.e. uid 0): root:root trees
+    # in the shares and the home, the #recycle trees included.
+    mkdir -m 0755 Archive/rootdir
+    echo r > Archive/rootdir/file.txt
+    mkdir -m 0700 Archive/private
+    echo p > Archive/private/secret.txt
+    chmod 0600 Archive/private/secret.txt
+    mkdir -p -m 0755 "Archive/#recycle/sub"
+    echo old > "Archive/#recycle/sub/old.txt"
+    mkdir -m 0755 Paperless/consume Paperless/media Paperless/export
+    echo pdf > Paperless/media/doc.pdf
+    mkdir -m 0755 Media/Photos
+    echo jpg > Media/Photos/img.jpg
+    mkdir -m 0755 @home/jonaa/projects
+    echo code > @home/jonaa/projects/code.txt
+    mkdir -p -m 0755 @home/jonaa/.config/systemd/user
+    mkdir -p -m 0755 "@home/jonaa/#recycle/sub"
+    # A file of ingo's right in a share root: neither the root rules nor the normalization
+    # may touch it.
+    echo ingo > Media/ingo-file.txt
+    chown 1001:100 Media/ingo-file.txt
+    chmod 0640 Media/ingo-file.txt
+
     # UGOS's own snapshot tree, with an old snapshot that must survive untouched.
     btrfs subvolume create @snapshot
     mkdir -p @snapshot/share_folder/Archive
@@ -104,6 +140,32 @@ let
 
     cd /
     umount /mnt/p1 /mnt/p2 /mnt/usb
+  '';
+
+  # Stand-in for Home Assistant's notify API: logs every POST as one JSON line.
+  fakeHa = pkgs.writeText "fake-ha.py" ''
+    import http.server
+    import json
+
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            entry = {
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+                "body": json.loads(body),
+            }
+            with open("/var/lib/fake-ha/requests.jsonl", "a") as log:
+                log.write(json.dumps(entry) + "\n")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+
+    http.server.HTTPServer(("127.0.0.1", 8123), Handler).serve_forever()
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -135,12 +197,12 @@ pkgs.testers.runNixOSTest {
             pkgs
             utils
             ;
-        }).fileSystems;
+        }).config.fileSystems;
 
       virtualisation.memorySize = 1536;
       virtualisation.cores = 2;
-      # Stand-ins for the 4 IronWolfs, the SN850X and the USB disk. The serials give stable
-      # /dev/disk/by-id/virtio-* names; pools ≥ 1 GiB so mkfs keeps the production features.
+      # Stand-ins for the 4 IronWolfs, the SN850X, the USB disk and a stray disk. Serials
+      # give stable /dev/disk/by-id/virtio-* names; pools ≥ 1 GiB keep mkfs's features.
       virtualisation.emptyDiskImages =
         map
           (d: {
@@ -172,284 +234,90 @@ pkgs.testers.runNixOSTest {
               serial = "usb1";
               size = 512;
             }
+            {
+              serial = "stray1";
+              size = 64;
+            }
           ];
 
-      # The VM cannot decrypt sops (no NAS host key). The secret stays declared, so the build
-      # still checks it against secrets/nas.yaml, but its activation is skipped and jonaa
-      # gets a throwaway password instead.
+      # The VM cannot decrypt sops (no NAS host key). The secrets stay declared, so the
+      # build still checks them against secrets/nas.yaml, but their activation is skipped,
+      # jonaa gets a throwaway password and nas-notify talks to a fake Home Assistant.
       system.activationScripts.setupSecretsForUsers = lib.mkForce "";
+      system.activationScripts.setupSecrets = lib.mkForce "";
       users.users.jonaa.hashedPasswordFile = lib.mkForce null;
       users.users.jonaa.password = "test-only";
       # The test driver logs root in with its own (empty) password file.
       users.users.root.hashedPassword = lib.mkForce null;
+      nas.notify = {
+        urlFile = "/etc/fake-ha/url";
+        tokenFile = "/etc/fake-ha/token";
+        targetFile = "/etc/fake-ha/target";
+      };
+      environment.etc = {
+        "fake-ha/url".text = "http://127.0.0.1:8123/";
+        "fake-ha/token".text = "test-token\n";
+        "fake-ha/target".text = "mobile_app_test\n";
+      };
+      # Up before anything can send (DegradedArray comes early in stage 2).
+      systemd.services.fake-ha = {
+        description = "Fake Home Assistant notify API";
+        wantedBy = [ "sysinit.target" ];
+        before = [
+          "sysinit.target"
+          "mdmonitor.service"
+        ];
+        unitConfig.DefaultDependencies = false;
+        serviceConfig = {
+          ExecStart = "${pkgs.python3}/bin/python3 ${fakeHa}";
+          StateDirectory = "fake-ha";
+        };
+      };
 
-      # Only to show that SSH does not depend on the pools.
+      # A cutover list as the dry-run inventory would produce it (excludes: defaults).
+      nas.storage.normalizeOwnership.paths = [
+        "/volume1/Archive"
+        "/volume1/Paperless"
+        "/volume1/Media"
+        "/home/jonaa"
+      ];
+
+      # Phase 4 runs ugreen-btrfstune from the installer image; here the VM is that image.
+      environment.systemPackages = [
+        pkgs.ugreen-btrfs-progs
+        pkgs.iptables
+      ];
+
+      # The NAS's lan0 (a .link rename in network.nix). A veth, so nmbd/wsdd get multicast.
+      systemd.services.test-lan0 = {
+        description = "Test stand-in for lan0";
+        wantedBy = [ "multi-user.target" ];
+        before = [
+          "samba-nmbd.service"
+          "samba-smbd.service"
+          "samba-wsdd.service"
+        ];
+        path = [ pkgs.iproute2 ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          ip link add lan0 type veth peer name lan0-peer
+          ip addr add 192.168.178.161/24 dev lan0
+          ip link set lan0-peer up
+          ip link set lan0 up
+        '';
+      };
+
+      # SSH must not depend on the pools: jonaa's key is in /etc, not in ~/.ssh.
       services.openssh.enable = true;
+      users.users.jonaa.openssh.authorizedKeys.keys = [ sshKeys.snakeOilPublicKey ];
     };
 
   testScript = ''
-    import shlex
-
-    LV1 = "/dev/mapper/ug_8EE69B_1764234679_pool1-volume1"
-    LV2 = "/dev/mapper/ug_8EE69B_1764613608_pool2-volume1"
-    POOL_MOUNTS = ["volume1.mount", "home.mount", "volume2.mount"]
-    USB_MOUNT = "mnt-tier1\\x2dbackup.mount"
-    MOUNT_POINTS = ["/volume1", "/home", "/volume2"]
-    SHARE_ROOTS = [f"/volume1/{s}" for s in ["Media", "Archive", "Paperless", "Projects", "Resources", "Games"]] + ["/volume2/Unsorted"]
-
-
-    def q(*args):
-        return " ".join(shlex.quote(a) for a in args)
-
-
-    def stat(path):
-        return nas.succeed(f"stat -c '%U:%G %a' {shlex.quote(path)}").strip()
-
-
-    def super_flags(dev):
-        flags = {}
-        for line in nas.succeed(f"btrfs inspect-internal dump-super {dev}").splitlines():
-            parts = line.split()
-            if len(parts) == 2 and parts[0] in ("incompat_flags", "compat_ro_flags"):
-                flags[parts[0]] = parts[1]
-        return flags["incompat_flags"], flags["compat_ro_flags"]
-
-
-    def assert_empty_mount_points():
-        # Nothing may ever be created under an unmounted pool's mount point (which may not
-        # even exist yet before systemd first tried to mount there).
-        left = nas.succeed("for d in /volume1 /volume2 /home; do test ! -e $d || find $d -mindepth 1; done")
-        assert left == "", f"files under empty mount points:\n{left}"
-
-
-    def never_started(unit):
-        ts = nas.succeed(f"systemctl show -P ExecMainStartTimestampMonotonic {shlex.quote(unit)}").strip()
-        assert ts == "0", f"{unit} ran (ExecMainStartTimestampMonotonic={ts})"
-
-
-    nas.start()
-    # No pools yet. The nofail mounts wait (device timeout) for devices that do not exist;
-    # SSH must not care. multi-user.target does wait for them, through samba.target.
-    nas.wait_for_unit("sshd.service")
-
-    with subtest("accounts keep the UGOS ids"):
-        for user, uid, gid in [("jonaa", 1000, 10), ("ingo", 1001, 100), ("paperless", 1002, 100), ("homeassistant", 1003, 10)]:
-            nas.succeed(f"test $(id -u {user}) = {uid} && test $(id -g {user}) = {gid}")
-        for group, gid in [("admin", 10), ("users", 100), ("ughomeusers", 133), ("Family", 1000)]:
-            nas.succeed(f"test $(getent group {group} | cut -d: -f3) = {gid}")
-        for group in ["users", "ughomeusers", "Family", "wheel", "video", "render"]:
-            nas.succeed(f"id -nG jonaa | grep -qw {group}")
-        for group in ["ughomeusers", "Family"]:
-            nas.succeed(f"id -nG ingo | grep -qw {group}")
-        nas.succeed("id -nG homeassistant | grep -qw users")
-        for user in ["ingo", "paperless", "homeassistant"]:
-            nas.succeed(f"getent passwd {user} | grep -q '/nologin$'")
-        nas.succeed("test \"$(getent shadow homeassistant | cut -d: -f2)\" = '!'")
-        nas.wait_until_succeeds("test -f /var/lib/systemd/linger/jonaa")
-        nas.succeed("systemctl cat user@1000.service | grep -qx 'RequiresMountsFor=/home/jonaa'")
-
-    with subtest("first boot without pools: nothing is mounted or created"):
-        for m in MOUNT_POINTS + ["/mnt/tier1-backup"]:
-            nas.fail(f"mountpoint -q {m}")
-        # Cancel the waiting mount jobs, and mask the units until the next boot so nothing
-        # can mount a half-provisioned pool.
-        nas.succeed("systemctl stop " + q(*POOL_MOUNTS, USB_MOUNT))
-        nas.succeed("systemctl mask --runtime " + q(*POOL_MOUNTS, USB_MOUNT))
-        nas.wait_for_unit("multi-user.target")
-        assert_empty_mount_points()
-        for unit in ["samba-smbd.service", "user@1000.service"]:
-            nas.fail(f"systemctl is-active {unit}")
-            never_started(unit)
-
-    with subtest("provision the replica and set the UGACL bit"):
-        nas.succeed("${provision}")
-        for lv in [LV1, LV2]:
-            assert super_flags(lv) == ("0x361", "0x3"), super_flags(lv)
-            nas.succeed(f"ugreen-btrfstune --ugacl 1 {lv}")
-            assert super_flags(lv)[0] == "0x4000000000000361", super_flags(lv)
-            # Stock btrfs-progs refuse it now, like the stock kernel will.
-            nas.fail(f"btrfs check --readonly {lv}")
-
-    nas.shutdown()
-    nas.start()
-    nas.wait_for_unit("multi-user.target")
-
-    with subtest("UGACL still set: arrays and LVs come up, the pools do not mount"):
-        nas.wait_for_unit("sshd.service")
-        nas.wait_until_succeeds("test -b /dev/md1 && test -b /dev/md2")
-        nas.succeed("mdadm --detail /dev/md1 | grep -q 'UUID : 164583b8:e16c884d:005d2c82:91bbdc04'")
-        nas.succeed("mdadm --detail /dev/md2 | grep -q 'UUID : fb3d12fc:aa3e0f6b:8b45542f:e2c01069'")
-        # (assembled arrays that saw no write yet show up as "active (auto-read-only)")
-        nas.succeed("grep -A1 -E '^md1 : active( \\(auto-read-only\\))? raid5' /proc/mdstat | grep -qF '[4/4] [UUUU]'")
-        nas.succeed("grep -A1 -E '^md2 : active( \\(auto-read-only\\))? raid1' /proc/mdstat | grep -qF '[1/1] [U]'")
-        for vg in ["ug_8EE69B_1764234679_pool1", "ug_8EE69B_1764613608_pool2"]:
-            nas.wait_until_succeeds(f"test \"$(lvs --noheadings -o lv_active {vg}/volume1 | tr -d ' ')\" = active")
-        for m in POOL_MOUNTS:
-            nas.wait_until_succeeds(f"systemctl is-failed {m}")
-        nas.succeed("journalctl -k -b | grep -q 'unknown incompat features'")
-        # The USB disk is stock btrfs and mounts.
-        nas.wait_for_unit(USB_MOUNT)
-        nas.succeed("test \"$(findmnt -n -o UUID /mnt/tier1-backup)\" = a7b6f2a4-7b44-44f6-bcfd-96b1fe970c1d")
-
-    with subtest("UGACL still set: nothing runs against the empty mount points"):
-        # Let the boot transaction finish first (failed mounts make the state "degraded").
-        state = nas.execute("systemctl is-system-running --wait")[1].strip()
-        assert state in ("running", "degraded"), state
-        for unit in ["samba-smbd.service", "samba-nmbd.service", "user@1000.service"]:
-            nas.fail(f"systemctl is-active {unit}")
-            never_started(unit)
-        # What the timers would do: each start must be refused, not run on an empty dir.
-        for unit in ["samba-smbd.service", "btrbk-pool1.service", "btrbk-pool2.service",
-                     "btrfs-scrub@volume1.service", "btrfs-scrub@volume2.service", "user@1000.service"]:
-            nas.fail(f"systemctl start {unit}")
-            never_started(unit)
-        nas.fail("test -e /home/jonaa")
-        assert_empty_mount_points()
-
-    with subtest("phase 4: clear the UGACL bit and mount by hand"):
-        # As in the real runbook: nothing (e.g. the midnight btrbk timer) may mount a pool
-        # between the flag clear and the check.
-        nas.succeed("systemctl mask --runtime " + q(*POOL_MOUNTS))
-        for lv in [LV1, LV2]:
-            nas.succeed(f"ugreen-btrfstune --ugacl 0 {lv}")
-            assert super_flags(lv) == ("0x361", "0x3"), super_flags(lv)
-            nas.succeed(f"btrfs check --readonly {lv}")
-        nas.succeed("systemctl unmask --runtime " + q(*POOL_MOUNTS))
-        # Each refused start above was a failed mount attempt, so the mounts hit systemd's
-        # start rate limit. The real runbook needs the same reset before mounting.
-        nas.succeed("systemctl reset-failed " + q(*POOL_MOUNTS))
-        nas.succeed("systemctl start " + q(*POOL_MOUNTS))
-        # The roots are fixed as soon as each pool is mounted (nas-roots-*), non-recursively.
-        for root in SHARE_ROOTS:
-            nas.wait_until_succeeds(f"test \"$(stat -c '%U:%G %a' {root})\" = 'jonaa:admin 770'")
-        nas.wait_until_succeeds("test \"$(stat -c '%U:%G %a' /home/ingo)\" = 'ingo:admin 770'")
-        assert stat("/home/jonaa") == "jonaa:admin 700", stat("/home/jonaa")
-        assert stat("/volume1/Media/sub/file.txt") == "jonaa:admin 770"
-        # Break one root again: the next boot has to repair it by itself.
-        nas.succeed("chown root:root /volume1/Games && chmod 0000 /volume1/Games")
-
-    nas.shutdown()
-    nas.start()
-    nas.wait_for_unit("multi-user.target")
-
-    with subtest("flag cleared: everything comes up at boot"):
-        for m in POOL_MOUNTS + [USB_MOUNT]:
-            nas.wait_for_unit(m)
-        for m, fsroot in [("/volume1", "/"), ("/home", "/@home"), ("/volume2", "/")]:
-            nas.succeed(f"test \"$(findmnt -n -o FSROOT {m})\" = {fsroot}")
-            nas.succeed(f"findmnt -n -o OPTIONS {m} | tr , '\\n' | grep -qx noatime")
-        nas.succeed("test \"$(findmnt -n -o UUID /volume1)\" = 61f5bbb2-4833-496b-875c-7758e10f8910")
-        nas.succeed("test \"$(findmnt -n -o UUID /volume2)\" = b5b06d4e-7faf-427e-a517-2646c340ce1a")
-        for root in SHARE_ROOTS:
-            nas.wait_until_succeeds(f"test \"$(stat -c '%U:%G %a' {root})\" = 'jonaa:admin 770'")
-        assert stat("/home/jonaa") == "jonaa:admin 700"
-        assert stat("/home/ingo") == "ingo:admin 770"
-        nas.wait_for_unit("user@1000.service")
-        nas.wait_for_unit("samba-smbd.service")
-        nas.wait_for_open_port(445)
-
-    PASSWORDS = {u: f"{u}-smb" for u in ["jonaa", "ingo", "paperless", "homeassistant"]}
-    GATED = {
-        # share: (path, recycle bin)
-        "Media": ("/volume1/Media", False),
-        "Paperless": ("/volume1/Paperless", True),
-        "Archive": ("/volume1/Archive", True),
-        "Games": ("/volume1/Games", True),
-        "Projects": ("/volume1/Projects", True),
-        "Resources": ("/volume1/Resources", True),
-        "Unsorted": ("/volume2/Unsorted", False),
-    }
-    HOMES = {"jonaa": ("/home/jonaa", "jonaa:admin"), "ingo": ("/home/ingo", "ingo:users")}
-    WRITABLE = {
-        "jonaa": set(GATED) | {"personal_folder"},
-        "ingo": {"Media", "Paperless", "personal_folder"},
-        "paperless": {"Media", "Paperless", "Projects", "Resources", "Unsorted"},
-        "homeassistant": set(),
-    }
-    ALL_SHARES = list(GATED) + ["personal_folder", "tier1-backup"]
-
-
-    def smb(user, share, commands):
-        return f"smbclient //localhost/{share} -U {user}%{PASSWORDS[user]} -c {shlex.quote(commands)} 2>&1"
-
-
-    def check_writable(user, share):
-        if share == "personal_folder":
-            path, owner = HOMES[user]
-            recycle = True
-        else:
-            (path, recycle), owner = GATED[share], "jonaa:admin"  # force user/group
-        probe = f"probe-{user}"
-        nas.succeed(smb(user, share, f"put /etc/hostname {probe}.txt; mkdir {probe}.d"))
-        assert stat(f"{path}/{probe}.txt") == f"{owner} 660", (user, share, stat(f"{path}/{probe}.txt"))
-        assert stat(f"{path}/{probe}.d") == f"{owner} 770", (user, share, stat(f"{path}/{probe}.d"))
-        nas.succeed(smb(user, share, f"get {probe}.txt /dev/null; del {probe}.txt; rmdir {probe}.d"))
-        nas.fail(f"test -e {path}/{probe}.txt -o -e {path}/{probe}.d")
-        if recycle:
-            nas.succeed(f"test -f '{path}/#recycle/{probe}.txt'")
-        else:
-            nas.fail(f"test -e '{path}/#recycle'")
-
-
-    def check_denied(user, share):
-        out = nas.fail(smb(user, share, "ls"))
-        assert "NT_STATUS_ACCESS_DENIED" in out or "NT_STATUS_BAD_NETWORK_NAME" in out, (user, share, out)
-
-
-    with subtest("samba: access matrix"):
-        for user, pw in PASSWORDS.items():
-            nas.succeed(f"printf '%s\\n%s\\n' {pw} {pw} | smbpasswd -a -s {user}")
-        for user in PASSWORDS:
-            for share in ALL_SHARES:
-                if share in WRITABLE[user]:
-                    check_writable(user, share)
-                elif share == "tier1-backup" and user == "jonaa":
-                    # read-only for @admin
-                    assert "restic" in nas.succeed(smb(user, share, "ls"))
-                    out = nas.execute(smb(user, share, "put /etc/hostname probe.txt"))[1]
-                    assert "NT_STATUS_ACCESS_DENIED" in out or "NT_STATUS_MEDIA_WRITE_PROTECTED" in out, out
-                    nas.fail("test -e /mnt/tier1-backup/probe.txt")
-                else:
-                    check_denied(user, share)
-        # Hidden in the share list as well (access based share enum).
-        listing = nas.execute(f"smbclient -L localhost -U ingo%{PASSWORDS['ingo']} 2>&1")[1]
-        visible = {line.split()[0] for line in listing.splitlines() if " Disk " in f" {line} "}
-        assert visible == {"Media", "Paperless", "personal_folder"}, listing
-
-    with subtest("samba: a share whose pool is gone refuses connections"):
-        nas.succeed("umount /mnt/tier1-backup")
-        check_denied("jonaa", "tier1-backup")
-        nas.succeed("systemctl start " + q(USB_MOUNT))
-
-    with subtest("btrbk: daily snapshots into @btrbk"):
-        nas.succeed("systemctl start btrbk-pool1.service btrbk-pool2.service")
-        assert stat("/volume1/@btrbk") == "root:admin 750"
-        assert stat("/volume2/@btrbk") == "root:admin 750"
-        for pool, names in [("/volume1", ["Archive", "Paperless", "Projects", "Resources", "Games", "home-jonaa", "home-ingo"]),
-                            ("/volume2", ["pool2", "Unsorted"])]:
-            for name in names:
-                snaps = nas.succeed(f"ls -d {pool}/@btrbk/{name}.*").split()
-                assert len(snaps) == 1, snaps
-                nas.succeed(f"btrfs subvolume show {snaps[0]} | grep -q 'Flags:.*readonly'")
-        nas.fail("ls -d /volume1/@btrbk/Media.*")
-        nas.succeed("test -f /volume1/@btrbk/Archive.*/readme.txt")
-        nas.succeed("test -f /volume1/@btrbk/home-jonaa.*/notes.txt")
-        nas.succeed("test -f /volume2/@btrbk/pool2.*/docker/stack/compose.yaml")
-        nas.succeed("test -f /volume2/@btrbk/Unsorted.*/file.txt")
-        # UGOS's snapshot tree is left alone.
-        nas.succeed("btrfs subvolume show /volume1/@snapshot/share_folder/Archive/2026-10-31 | grep -q 'Flags:.*readonly'")
-        nas.succeed("systemctl is-active btrbk-pool1.timer btrbk-pool2.timer")
-
-    with subtest("monthly scrub of both pools"):
-        timers = nas.succeed("systemctl list-timers --all --no-legend 'btrfs-scrub@*'").strip().splitlines()
-        assert sorted(t.split()[-2] for t in timers) == ["btrfs-scrub@volume1.timer", "btrfs-scrub@volume2.timer"], timers
-        nas.succeed("systemctl start --wait btrfs-scrub@volume1.service btrfs-scrub@volume2.service")
-
-    with subtest("mdadm events reach the journal"):
-        nas.succeed("systemctl is-active mdmonitor.service")
-        # --no-sharing: mdmonitor.service already holds the scan-mode lock
-        nas.succeed("mdadm --monitor --scan --oneshot --test --no-sharing")
-        for md in ["/dev/md1", "/dev/md2"]:
-            nas.wait_until_succeeds(f"journalctl -t mdadm-event | grep -q 'TestMessage on {md}'")
-  '';
+    PROVISION = "${provision}"
+    SSH_KEY = "${sshKeys.snakeOilPrivateKey}"
+  ''
+  + builtins.readFile ./base.py;
 }

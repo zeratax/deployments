@@ -17,34 +17,61 @@ let
     "homeassistant" # in group admin, so @admin shares would otherwise let it in
   ];
 
-  # Refuse the tree connect unless the share's filesystem is mounted, so a client never
-  # sees (or writes into) the empty mount point of a missing pool or an absent USB disk.
-  onMounted = mountPoint: {
-    "root preexec" = "${pkgs.util-linux}/bin/mountpoint -q ${mountPoint}";
+  # Runs as root before every tree connect; non-zero refuses it (root preexec close).
+  #   nas-smb-guard <mount point> [<share path> <effective user>]
+  # 1. The share's filesystem must be mounted: a client never sees (or writes into) the
+  #    empty mount point of a missing pool or an absent USB disk.
+  # 2. Recycle shares: <share>/#recycle must belong to the effective user and be writable.
+  #    vfs_recycle deletes a file for good when it can't move it into the repository
+  #    (vfs_recycle.c: "Could not create directory, purging", "Move error ... purging").
+  #    UGOS's Samba wrote as uid 0 for admins, so existing #recycle trees stay root:root
+  #    until the cutover normalization; until then the share refuses connections instead
+  #    of turning every delete into a permanent one. (Only the top dir is checked, per
+  #    connect; root-owned dirs further down are the normalization's job.)
+  guard = pkgs.writeShellScript "nas-smb-guard" ''
+    mount=$1 share=''${2:-} user=''${3:-}
+    refuse() { ${pkgs.util-linux}/bin/logger --tag nas-smb-guard -- "refused $share: $*"; exit 1; }
+    ${pkgs.util-linux}/bin/mountpoint -q "$mount" || refuse "$mount is not mounted"
+    if [ -n "$share" ] && [ -e "$share/#recycle" ]; then
+      read -r owner mode < <(${pkgs.coreutils}/bin/stat -c '%U %a' "$share/#recycle")
+      if [ "$owner" != "$user" ] || [ $((8#$mode & 8#200)) -eq 0 ]; then
+        refuse "#recycle is $owner $mode, not writable for $user: deletes would be permanent (nas-normalize-ownership)"
+      fi
+    fi
+    exit 0
+  '';
+  guarded = args: {
+    "root preexec" = "${guard} ${args}";
     "root preexec close" = "yes";
   };
 
-  # Same recycle bin as UGOS (deleted files go to <share>/#recycle, keeping the tree).
-  recycle = {
-    "vfs objects" = [
-      "catia"
-      "fruit"
-      "streams_xattr"
-      "recycle"
-    ];
-    "recycle:repository" = "#recycle";
-    "recycle:keeptree" = "yes";
-    "recycle:versions" = "yes";
-    "recycle:directory_mode" = "0777";
-    "recycle:minsize" = "0";
-    "recycle:maxsize" = "0";
-    "recycle:exclude_dir" = "#recycle";
-  };
+  # Same recycle bin as UGOS (deleted files go to <share>/#recycle, keeping the tree), and
+  # the guard that keeps it from silently purging. %P = share path; `user` is whoever the
+  # files are written as (the force user, or %u where there is none).
+  recycle =
+    mountPoint: user:
+    {
+      "vfs objects" = [
+        "catia"
+        "fruit"
+        "streams_xattr"
+        "recycle"
+      ];
+      "recycle:repository" = "#recycle";
+      "recycle:keeptree" = "yes";
+      "recycle:versions" = "yes";
+      "recycle:directory_mode" = "0777";
+      "recycle:minsize" = "0";
+      "recycle:maxsize" = "0";
+      "recycle:exclude_dir" = "#recycle";
+    }
+    // guarded "${mountPoint} %P ${user}";
 
   # Group-gated shares. Without UGACL nothing grants access to the share roots any more,
-  # and the contents are jonaa:admin 0770 already, so every connection acts as
-  # jonaa:admin on disk. `valid users` is checked against the connecting user, not the
-  # forced one, so it still decides who gets in (write list = valid users, as on UGOS).
+  # so every connection acts as jonaa:admin on disk (UGOS ran these as uid 0 via
+  # `admin users`; nas-normalize-ownership hands those root:root files to jonaa:admin).
+  # `valid users` is checked against the connecting user, not the forced one, so it still
+  # decides who gets in (write list = valid users, as on UGOS).
   gated =
     {
       path,
@@ -64,13 +91,16 @@ let
       "force group" = "admin";
       "hide unreadable" = if hideUnreadable then "yes" else "no";
     }
-    // onMounted mountPoint
-    // lib.optionalAttrs withRecycle recycle;
+    // (if withRecycle then recycle mountPoint "jonaa" else guarded mountPoint);
+
+  mountUnits = map (m: "${m}.mount");
 in
 {
   services.samba = {
     enable = true;
-    openFirewall = true;
+    # LAN only: the ports are opened on lan0 below, not on every interface (no tailscale,
+    # docker bridges or global IPv6 from elsewhere).
+    openFirewall = false;
     # Standalone server, local accounts only: winbindd has nothing to do.
     winbindd.enable = false;
 
@@ -78,7 +108,14 @@ in
       global = {
         workgroup = "WORKGROUP";
         "netbios name" = "NAS";
+        "netbios aliases" = "nas"; # as on UGOS
         "server string" = "%h";
+        # lan0 is the cabled NIC, renamed by a .link file in network.nix.
+        interfaces = [
+          "lan0"
+          "lo"
+        ];
+        "bind interfaces only" = "yes";
         "server role" = "standalone server";
         security = "user";
         "passdb backend" = "tdbsam";
@@ -101,7 +138,19 @@ in
           "0x0022:0xf020,0x002a:0xf021,0x003c:0xf023,0x003e:0xf024,0x003f:0xf025,0x005c:0xf026,0x007c:0xf027";
         "fruit:veto_appledouble" = "no";
 
-        # New files 0660, directories 0770 (UGOS forced the same).
+        # Clients must not rewrite permissions: under force user a Windows "apply to all
+        # enclosed items" (NT ACLs) or a Mac (fruit's NFS ACEs) would chmod whole trees.
+        "nt acl support" = "no";
+        "fruit:nfs_aces" = "no";
+
+        # As on UGOS: new files take the parent's rw bits, new dirs its full mode (so the
+        # setgid on Paperless/consume carries on). The masks below are UGOS's too; with
+        # inherit permissions they no longer decide anything.
+        "inherit permissions" = "yes";
+        # Without the masks, the DOS archive flag every new file gets would turn into the
+        # owner's x bit (UGOS's files came out 0760). DOS flags live in user.DOSATTRIB
+        # anyway (store dos attributes, the default).
+        "map archive" = "no";
         "create mask" = "0660";
         "force create mode" = "0660";
         "directory mask" = "0770";
@@ -127,8 +176,7 @@ in
         "read only" = "no";
         "valid users" = [ "@ughomeusers" ];
       }
-      // onMounted "/home"
-      // recycle;
+      // recycle "/home" "%u";
 
       Media = gated {
         path = "/volume1/Media";
@@ -210,30 +258,58 @@ in
         "read only" = "yes";
         "valid users" = [ "@admin" ];
       }
-      // onMounted "/mnt/tier1-backup";
+      // guarded "/mnt/tier1-backup";
     };
   };
 
-  # Windows network discovery (UGOS ran wsdd2).
+  # Windows network discovery (UGOS ran wsdd2), on the LAN only.
   services.samba-wsdd = {
     enable = true;
-    openFirewall = true;
     hostname = "NAS";
+    interface = "lan0";
   };
 
-  # README rule 4: no Samba before the data is there. pool1 (/volume1 + /home) is required:
-  # it holds every share but Unsorted plus all homes, so without it there is nothing to
-  # serve and the daemons stay down. pool2 is only ordered after, not required: it is a
-  # single NVMe with no redundancy, and if it is gone Unsorted refuses connections
-  # (onMounted) while the pool1 shares stay reachable. Requiring it too would take every
-  # share down with one non-redundant disk. nmbd follows smbd so the box is only
-  # announced while it can actually serve.
-  systemd.services = lib.genAttrs [ "samba-smbd" "samba-nmbd" ] (_: {
-    unitConfig.RequiresMountsFor = [
-      "/volume1"
-      "/home"
+  networking.firewall.interfaces.lan0 = {
+    allowedTCPPorts = [
+      139 # smbd (NetBIOS session)
+      445 # smbd
+      5357 # wsdd (WS-Discovery HTTP)
     ];
-    wants = [ "volume2.mount" ];
-    after = [ "volume2.mount" ];
-  });
+    allowedUDPPorts = [
+      137 # nmbd (names)
+      138 # nmbd (datagrams)
+      3702 # wsdd (WS-Discovery multicast)
+    ];
+  };
+
+  # README rule 4: no Samba without the data. pool1 (/volume1 + /home) is a hard
+  # precondition: it holds every share but Unsorted plus all homes. Requisite, not
+  # RequiresMountsFor: a restart must never mount a pool an admin unmounted on purpose; it
+  # fails instead. pool2 is only ordered after, not required: it is a single NVMe without
+  # redundancy, and if it is gone Unsorted refuses connections (guard) while the pool1
+  # shares stay reachable. The samba module already orders nmbd before smbd.
+  systemd.services =
+    lib.genAttrs [ "samba-smbd" "samba-nmbd" ] (_: {
+      requisite = mountUnits [
+        "volume1"
+        "home"
+      ];
+      after = mountUnits [
+        "volume1"
+        "home"
+        "volume2"
+      ];
+    })
+    // {
+      # Only advertise a NAS that can serve: wsdd never runs without smbd and goes down with
+      # it. Part of samba.target like smbd/nmbd (`systemctl start samba.target` brings all
+      # three back); smbd must not pull wsdd itself, or the two jobs would reference each
+      # other and outlive systemd's transaction GC.
+      samba-wsdd = {
+        bindsTo = [ "samba-smbd.service" ];
+        after = [ "samba-smbd.service" ];
+        wantedBy = [ "samba.target" ];
+        partOf = [ "samba.target" ];
+      };
+    };
 }
