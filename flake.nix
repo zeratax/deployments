@@ -88,7 +88,7 @@
 
       packages.${system} = {
         inherit (nasPkgs) ugreen-btrfs-progs;
-        nas-dryrun-kexec = self.nixosConfigurations.nas-dryrun.config.system.build.kexecTree;
+        nas-dryrun-kexec = self.nixosConfigurations.nas-dryrun.config.system.build.dryrunTree;
       };
 
       # ── Home-manager (re-exported from the dotfiles input) ─────────
