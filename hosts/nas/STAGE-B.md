@@ -1,0 +1,53 @@
+# Step B: containers → native NixOS modules
+
+Starts only after step A (OS swap, containers unchanged) has survived three unattended reboots.
+One service (or one tightly coupled group) per change. Each change follows the same shape:
+
+1. **Version gate:** the nixpkgs version is ≥ the container's (never downgrade an app whose DB
+   schema already migrated). If nixpkgs is behind, pin the container's image tag and wait, or
+   override the package.
+2. **Rehearse on a copy:** a NixOS VM test or a throwaway instance on the NAS with a *copy* of the
+   state (btrfs reflink, sqlite `.backup()`, `pg_dump`), never the live data.
+3. **Cut over:** stop the container (keep it, don't `rm`); copy/reflink its state into the native
+   location; start the native unit; verify (API, UI, logs, clients).
+4. **Rollback:** start the container again. Its data dir was never written to.
+5. After a week without problems, remove the container and its old data (in a separate change).
+
+App databases contain the *container* paths (`/data/...`, `/config/...`). Rather than rewriting
+them, native units get the same paths in their own mount namespace via systemd `BindPaths=`
+(e.g. Jellyfin sees `/data` = `/volume1/Media`), so the DB contents stay valid.
+
+## Order and plan
+
+| # | service | native target | state migration | notes / gate |
+|---|---|---|---|---|
+| 1 | tailscale | `services.tailscale` (TUN, `useRoutingFeatures = "server"`) | copy `/volume2/docker/tailscale/state` → `/var/lib/tailscale` (node identity `ugreen-nas`, serve config) | fixes the userspace-networking limits (tailnet IP becomes bindable). Same advertise flags |
+| 2 | ddns | small systemd timer (Hetzner Cloud API, A+AAAA per record) | none (stateless) | must verify the API response (filiparag's image doesn't, see vault ddns note); IPv6 from eth0 `::155` |
+| 3 | Caddy replaces Traefik (+ CrowdSec) | `services.caddy` + `security.acme` (lego `hetzner`, one credentials file per zone, no exec script) + `services.crowdsec` with the `crowdsec-firewall-bouncer` (nftables) | acme: fresh certs (DNS-01); crowdsec: fresh LAPI, re-enroll | routes from README § Traefik; `_acme-challenge.photos` CNAME delegation into dmnd.sh stays; drop `brotli-block` once all backends are fixed (Paperless brotli ≥ 1.2.1, nodejs_24 ≥ 24.22.1 in nixpkgs); LAN-only zellij `:8083` |
+| 4 | wyoming piper, qwen3-asr | `services.wyoming.piper`, `services.wyoming.faster-whisper` (3.8.1, qwen3-asr backend) | model caches (copy) | qwen3 carries 3 local patches → overlay patch files; keep ports 10200/10303 |
+| 5 | wyoming-onnx-asr (Parakeet, HA's primary STT) | own package (single-file wrapper + `python3Packages.onnx-asr` 0.12.0, onnxruntime) + systemd unit | model cache `./data/hf` | port 10301; keep the recording patch |
+| 6 | ollama-embed | `services.ollama` (vulkan package, `OLLAMA_*` env, 127.0.0.1:11435, CPU/mem limits via systemd) | models dir | 0.34 → 0.40 (models compatible) |
+| 7 | radicale | `services.radicale` | `data/collections` + htpasswd (bcrypt) | dir owned uid 2999 today → chown to radicale |
+| 8 | arr stack | `services.{sonarr,radarr,prowlarr,sabnzbd,qbittorrent,seerr,unpackerr}`, all `user = "jonaa"`, `group = "admin"` (files on Media stay jonaa:admin) | reflink config dirs; `BindPaths=/volume1/Media:/data` | **Prowlarr gate** (2.6.5 < 2.7.0). VPN: replace gluetun with a WireGuard network namespace (ProtonVPN, NAT-PMP port-forward loop updating qBittorrent) for qbittorrent + sabnzbd only; the kill switch is "the netns has no other route". Hardest item in the stack |
+| 9 | jellyfin | `services.jellyfin` (`user = "jonaa"`?), iHD/QSV, `BindPaths=/volume1/Media:/data` | reflink `config/` + `cache/` into the module's data/config/cache dirs | 12.0 → 12.4; plugins (Moonbase, Media Bar, Intro Skipper) live in config; LAN clients use :8096 directly |
+| 10 | immich | `services.immich` (+ ML openvino, redis), `services.postgresql` with VectorChord | `pg_dumpall` → restore into nixpkgs postgres (14 → 17/18, vectorchord 0.4.3 → 1.x: rehearse in a VM with the real dump); uploads stay at `/volume1/Media/Photos` via `mediaLocation` | 3.3.5 = 3.3.5 today; immich is version-locked by policy |
+| 11 | paperless | `services.paperless` (+ tika/gotenberg via its options), shared postgres | `pg_dumpall` 18 → nixpkgs 18; `data/` reflink; media stays `/volume1/Paperless/media` | 3.1.3 → 3.3.4; finally runs as uid 1002 `paperless` instead of root (UGACL gone); consumer ignore-pattern regexes |
+| 12 | jellystat | own module around `pkgs.jellystat` 1.1.12 | `pg_dump jfstat` (15 → shared postgres) | DB is `jfstat`, not `jellystat` |
+| 13 | firefly-iii | `services.firefly-iii` (6.7.9) + `services.firefly-iii-data-importer`; FinTS importer has no package → package it (PHP) or keep it as an `oci-containers` entry | MariaDB 11.8 → nixpkgs MariaDB 11.4 needs `mysqldump`/restore (never reuse the datadir), or move to postgres | the importer cron (weekly `?automate=true`) → systemd timer |
+| 14 | ghostfolio | own module around `pkgs.ghostfolio` (3.93.0) + redis + shared postgres | `pg_dump` 15 → shared postgres | |
+| 15 | nas-watchdog, trmnl-collector | systemd services (python, stdlib / `requirements.txt`) | `data/`, config.yaml, `.env` → sops | watchdog's docker checks change once docker is gone |
+| 16 | agent-bridge (ttyd, continuwuity) | `services.ttyd`, `services.matrix-continuwuity` — or leave it to the project (it's Jona's dev project) | project-owned | decide with Jona |
+| 17 | docker itself | `virtualisation.docker.enable = false` once nothing needs it (or keep rootless podman for dev) | remove `/volume2/@docker` only after a final export | |
+
+## Other step-B items
+
+- **Homes onto NVMe** (Jona, 2026-10-25): new pool2 subvolume `@home`, copy `/home/jonaa` (8 GiB without the
+  downloader output dirs), move `of-dl/run` and `beautyfulaudio/audio` (≈450 GiB) to an HDD location instead,
+  then switch the `/home` mount. Snapshots for the new subvolume.
+- **`/volume2/docker` → subvolume** so pool2 service state can be snapshotted per service (reflink copy, rename).
+- UGOS leftovers on the pools: `@snapshot` (old UGOS snapshots, delete after the burn-in),
+  `@appstore`, `@aiconsole`, `@exif`, `@search`, `@thumbnail`, `@video_web`, `@upload`, `@uninstall`,
+  `@FileManager`, `@version_explorer_cache`, `@claude-backup-*`, the inert `system.ugacl_self` /
+  `ug.*` xattrs.
+- Restic: once a service is native, its dump in `backup.sh` changes from `docker exec` to the native
+  socket; then consider `services.restic.backups` instead of the ported script.

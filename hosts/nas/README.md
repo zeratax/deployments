@@ -52,7 +52,7 @@ referenced by path only.
 | Data NVMe | `nvme-WD_BLACK_SN850X_4000GB_25444M802582` → p2 = md2 member |
 | HDD ×4 | `ata-ST16000NE000-3UN101_{WVT0MSDS,WVT0MY7R,WVT0MSC6,WVT0NCMZ}` (IronWolf Pro 16 TB) → p2 = md1 members |
 | USB backup | `ata-WDC_WD50NMZW-59BCBS0_WD-WX42D7185X1C` (WD Game Drive, SMR, usb-storage BOT, queue depth 1) |
-| UPS | CyberPower CP1500 AVR, USB `0764:0501`, NUT `usbhid-ups` |
+| UPS | CyberPower, reports `CP900EPFCLCD` (540 W) via NUT (lsusb names it "CP1500 AVR"), USB `0764:0501`, `usbhid-ups` |
 | Super I/O | ITE IT8613E. UGOS: `ug_it86x_cpufan` + `/usr/sbin/hwmonitor`; `/proc/it86/startup` = `power off` (AC-loss behaviour). No fan hwmon under UGOS |
 | LEDs | HT32F52231 MCU at i2c `0x3a` (`leds_mcu_68a88`); 8 disk + power + network |
 | Watchdog | `watchdog0` = **IT87 WDT, armed**, 1200 s; UGOS systemd: `RuntimeWatchdogSec=20min`, `RebootWatchdogSec=2min`, `KExecWatchdogSec=off`. `watchdog1` = iTCO (inactive) |
