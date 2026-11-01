@@ -62,18 +62,31 @@ with subtest("units and timers carry the UGOS schedule"):
         "Nice=15",
         "IOSchedulingClass=idle",
         "CPUSchedulingPolicy=idle",
-        "After=network-online.target docker.service",
+        # docker only After= (a Wants= would start a docker that was stopped on purpose); the pools
+        # Requisite= + After= (RequiresMountsFor= would mount them); the USB is After= only
+        "After=network-online.target docker.service volume1.mount volume2.mount mnt-tier1\\x2dbackup.mount",
+        "Requisite=volume1.mount volume2.mount",
+        "Wants=network-online.target\n",
     ):
         assert want in s, (want, s)
+    assert "RequiresMountsFor" not in s and "Requires=" not in s, s
+    assert "Requisite=mnt-tier1" not in s, s
+    o = machine.succeed("systemctl cat restic-offsite.service")
+    assert "Requisite=volume2.mount\n" in o and "RequiresMountsFor" not in o, o
 
-with subtest("no start while the pools are plain directories (empty mount points)"):
-    machine.succeed("mkdir -p /volume1 /volume2")
+with subtest("no start while a pool is not mounted, and trying does not mount it"):
+    machine.succeed("systemctl cat volume1.mount volume2.mount")  # the fstab units exist (noauto)
+    machine.fail("mountpoint -q /volume1")
     out = machine.fail("systemctl start " + UNIT + " 2>&1")
-    assert "assertion failed" in out.lower(), out
+    assert "dependency" in out.lower(), out
+    # the point of Requisite= over RequiresMountsFor=: the failed start left the pools alone
+    machine.fail("mountpoint -q /volume1")
+    machine.fail("mountpoint -q /volume2")
     machine.succeed(f"test ! -e {STATUS}")
 
 with subtest("fake NAS layout on mounted pools"):
-    machine.succeed("mount -t tmpfs tmpfs /volume1 && mount -t tmpfs tmpfs /volume2")
+    machine.succeed("systemctl start volume1.mount volume2.mount")
+    machine.succeed("mountpoint -q /volume1 && mountpoint -q /volume2")
     layout = textwrap.dedent(
         r"""
         set -e
@@ -131,7 +144,7 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
     assert st["job"] == "restic-backup", st
     assert st["result"] == "success", st
     assert st["backup_rc"] == 0 and st["backup_main_rc"] == 0, st
-    assert st["backup_irreplaceable_rc"] == 0, st
+    assert st["backup_irreplaceable_rc"] == 0 and st["irreplaceable_skipped"] is False, st
     assert st["forget_rc"] == 0 and st["check_rc"] == 0 and st["check"] == "ok", st
     assert st["deferred"] is False and st["days_unverified"] == 0, st
     assert st["snapshot_count"] == 2 and st["latest_snapshot_id"], st
@@ -244,8 +257,12 @@ with subtest("a running seed job defers forget+check (copy_running), as a warnin
     assert st["backup_rc"] == 0 and st["days_unverified"] == 0, st
     assert "restic unlock" in st["remedy"] and st["note"], st
     machine.succeed(f"grep -q 'skipping unlock' {LOG}")
+    # only the main group ran: the seed is writing the irreplaceable set itself
+    assert st["irreplaceable_skipped"] is True and st["backup_irreplaceable_rc"] == 0, st
+    machine.succeed(f"grep -q 'skipping the irreplaceable group' {LOG}")
     new = [s for s in snapshots() if s["id"] not in before]
-    assert len(new) == 2 and all(s["parent"] in before for s in new), new
+    assert len(new) == 1 and "irreplaceable" not in new[0]["tags"], new
+    assert new[0]["parent"] in before, new
 
 with subtest("a deferral that never resolves goes red after MAX_UNVERIFIED_DAYS"):
     machine.succeed("date -d '10 days ago' +%s > /volume2/docker/restic/.verify-state")
@@ -260,6 +277,21 @@ with subtest("seed finished: prune+check run again and the clock resets"):
     st = status()
     assert st["result"] == "success" and st["check"] == "ok", st
     assert st["days_unverified"] == 0 and st["deferred"] is False, st
+    assert st["irreplaceable_skipped"] is False and st["backup_irreplaceable_rc"] == 0, st
+
+with subtest("the seed unit is found by name too, not only by its command line"):
+    before = {s["id"] for s in snapshots()}
+    # `sleep 3600` has no "restic" in it: only the restic-seed-irreplaceable.service probe sees it
+    machine.succeed("systemd-run --unit=restic-seed-irreplaceable /run/current-system/sw/bin/sleep 3600")
+    machine.succeed("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "deferred" and st["irreplaceable_skipped"] is True, st
+    new = [s for s in snapshots() if s["id"] not in before]
+    assert len(new) == 1 and "irreplaceable" not in new[0]["tags"], new
+    machine.succeed("systemctl stop restic-seed-irreplaceable.service")
+    machine.succeed("systemctl start " + UNIT)  # seed gone: the group runs again, deferral cleared
+    st = status()
+    assert st["result"] == "success" and st["irreplaceable_skipped"] is False, st
 
 with subtest("a running restic-offsite.service (state 'activating') defers too"):
     offsite_is_a_long_copy(True)
@@ -291,12 +323,18 @@ with subtest("a failed group fails the run"):
 print(machine.succeed(f"cat {LOG}"))  # the whole story of this test, for the build log
 print(machine.succeed(f"cat {OFFSITE_LOG}"))
 
-with subtest("an unmounted pool1 blocks the nightly run, but not the offsite copy"):
+with subtest("an unmounted pool1 blocks the nightly run without being mounted for it, not the offsite copy"):
     nsnaps = len(snapshots())
-    machine.succeed("umount /volume1")
-    machine.fail("systemctl start " + UNIT)
+    machine.succeed("systemctl stop volume1.mount")  # an admin unmounted it on purpose (btrfs check)
+    machine.fail("mountpoint -q /volume1")
+    out = machine.fail("systemctl start " + UNIT + " 2>&1")
+    assert "dependency" in out.lower(), out
+    machine.fail("mountpoint -q /volume1")  # Requisite=: the start attempt did not mount it again
     assert len(snapshots()) == nsnaps
     machine.succeed("systemctl start restic-offsite.service")  # real copy, nothing new to ship
     assert machine.succeed(f"grep -c 'offsite done OK' {OFFSITE_LOG}").strip() == "2"
-    machine.succeed("umount /volume2")
-    machine.fail("systemctl start restic-offsite.service")
+    machine.fail("mountpoint -q /volume1")
+    machine.succeed("systemctl stop volume2.mount")
+    out = machine.fail("systemctl start restic-offsite.service 2>&1")
+    assert "dependency" in out.lower(), out
+    machine.fail("mountpoint -q /volume2")  # and the offsite start did not mount pool2 either

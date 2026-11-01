@@ -35,6 +35,22 @@ pkgs.testers.runNixOSTest {
       virtualisation.docker.package = fakeDocker; # not enabled: only the CLI the script picks up
       virtualisation.emptyDiskImages = [ 512 ]; # /dev/vdb = the "USB disk"
 
+      # The pools are fstab mounts like on the NAS (volume1.mount, volume2.mount: what the units
+      # name in Requisite=), but noauto: the test mounts them itself, and a start of a restic unit
+      # must never do that for it. (virtualisation.fileSystems: the VM module overrides fileSystems.)
+      virtualisation.fileSystems = {
+        "/volume1" = {
+          device = "tmpfs";
+          fsType = "tmpfs";
+          options = [ "noauto" ];
+        };
+        "/volume2" = {
+          device = "tmpfs";
+          fsType = "tmpfs";
+          options = [ "noauto" ];
+        };
+      };
+
       # The Hetzner Storage Box: offsite-copy.sh talks sftp to u628131-sub2@u628131.your-storagebox.de
       # on port 23 with /volume2/docker/restic/hetzner_ed25519 (the test generates and authorizes it).
       services.openssh = {

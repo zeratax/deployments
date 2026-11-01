@@ -8,11 +8,17 @@
 # `docker_25` (25.0.16) is the only older major packaged, nothing near the 26.1 that wrote the
 # data. 29.x keeps a prior overlay2 graphdriver instead of switching to the containerd image
 # store (moby daemon/image_store_choice.go: "graphdriver-prior"), and storage-driver +
-# containerd-snapshotter=false below make that explicit. If the dry run shows the old data-root
-# is NOT accepted (dockerd fails to start, or `docker images`/`docker ps -a` come up empty), the
-# fallback is `virtualisation.docker.package = pkgs.docker_25;`. Do NOT "fix" it by pruning,
-# recreating or moving anything under /volume2/@docker.
-{ config, lib, ... }:
+# containerd-snapshotter=false below make that explicit. docker-test.nix proves the round trip
+# docker_25 -> docker_29 on a btrfs data-root (images, volumes, restart-policy containers). If the
+# dry run shows the real data-root is NOT accepted (dockerd fails to start, or `docker images` /
+# `docker ps -a` come up empty), the fallback is `virtualisation.docker.package = pkgs.docker_25;`.
+# Do NOT "fix" it by pruning, recreating or moving anything under /volume2/@docker.
+{
+  config,
+  lib,
+  utils,
+  ...
+}:
 let
   # Everything containers bind-mount lives on these. A container started while one of them is an
   # empty mount point (Sonarr/Radarr/Jellyfin on an empty /volume1/Media) is a data disaster.
@@ -21,6 +27,8 @@ let
     "/volume2"
     "/home"
   ];
+  # volume1.mount, volume2.mount, home.mount: what the fileSystems of storage.nix turn into.
+  poolMounts = map (p: "${utils.escapeSystemdPath p}.mount") pools;
   dataRoot = config.virtualisation.docker.daemon.settings.data-root;
 in
 {
@@ -53,20 +61,30 @@ in
   };
 
   systemd.services.docker = {
+    # Requisite+After, deliberately NOT RequiresMountsFor (= Requires+After): that would MOUNT a
+    # pool an admin unmounted on purpose (an hours-long `btrfs check`) as soon as anything
+    # socket-activates docker, e.g. a `docker exec` from a timer. Requisite= makes the boot wait for
+    # the mounts (they are in the same transaction) and any later start fail fast while a pool is
+    # not mounted; socket activation goes through this unit, so it is covered too.
+    requisite = poolMounts;
+    after = poolMounts ++ [
+      # storage.nix fixes the share roots (jonaa:admin 0770 after the ugacl flag is cleared). The
+      # arr stack runs as uid 1000 and must not start before /volume1's roots are fixed.
+      "nas-roots-volume1.service"
+      "nas-roots-volume2.service"
+      "nas-roots-home.service"
+    ];
     unitConfig = {
-      RequiresMountsFor = pools ++ [ dataRoot ];
-      # RequiresMountsFor only helps when storage.nix declared a mount unit for the path; these
-      # fail the start job outright when a pool is an empty directory instead of a mount.
+      # Second guard: also fails the start when a "pool" is merely a directory on the root disk.
       AssertPathIsMountPoint = pools;
       # A missing data-root would silently become a fresh, empty docker.
       AssertPathIsDirectory = dataRoot;
     };
 
-    # Soft ordering only: jellyfin, immich (server + ML) and ollama map /dev/dri, and a container
-    # that is started before the render node exists may never get retried. Wants= (not Requires=)
-    # so a dead iGPU delays the daemon by the device timeout at most, never blocks it.
-    wants = [ "dev-dri-renderD128.device" ];
-    after = [ "dev-dri-renderD128.device" ];
+    # On UGOS the containers inherit containerd's infinity. dockerd under systemd only has the
+    # default limit (soft 1024) and hands it to every container, which qBittorrent, Jellyfin and the
+    # arr apps choke on. 1048576 is what `infinity` resolves to (fs.nr_open).
+    serviceConfig.LimitNOFILE = 1048576;
 
     # A switch that touches docker (new nixpkgs, daemon.json) must not bounce every container
     # (gluetun and its network-namespace dependents, databases) behind our back. Restart it on
@@ -74,11 +92,40 @@ in
     restartIfChanged = false;
   };
 
+  # The ports the containers publish. Over IPv4 docker's DNAT bypasses INPUT, but over IPv6 the
+  # userland docker-proxy listens in the host namespace, so the traffic goes through INPUT and
+  # nixos-fw would drop it: the AAAA / Fritz!Box pinhole (::155) path to Traefik would break. UGOS had
+  # no firewall, so this keeps step-A reachability identical.
+  networking.firewall = {
+    allowedTCPPorts = [
+      80 # traefik
+      443
+      8090 # traefik dashboard
+      8083 # traefik -> zellij web
+      8080 # gluetun: qBittorrent
+      8085 # gluetun: SABnzbd
+      9696 # prowlarr
+      8989 # sonarr
+      7878 # radarr
+      5055 # seerr
+      8096 # jellyfin
+      2283 # immich
+      3000 # jellystat
+      3333 # ghostfolio
+      8088 # firefly
+      8089 # fints-importer
+      10200 # piper
+      10301 # onnx-asr (Parakeet)
+      10303 # qwen3-asr
+    ];
+    allowedUDPPorts = [ 7359 ]; # jellyfin discovery
+  };
+
   # The guards above (and the ones in backup/ and user-services.nix) are only as good as the mounts
   # storage.nix declares. A warning, not an assertion, so this module evaluates on its own too.
   warnings = lib.optional (!(lib.all (m: config.fileSystems ? ${m}) pools)) ''
-    docker.nix guards docker.service with ${lib.concatStringsSep " " pools}, but storage.nix does not
-    declare all of them as fileSystems.
+    docker.nix requires the mount units ${lib.concatStringsSep " " poolMounts} (Requisite=), but
+    storage.nix does not declare all of ${lib.concatStringsSep " " pools} as fileSystems.
   '';
 
   boot.kernelModules = [

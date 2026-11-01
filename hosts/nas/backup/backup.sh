@@ -38,14 +38,22 @@ if ! "$RESTIC_BIN" cat config >/dev/null 2>&1; then echo "repo not initialized �
 # "active" — `is-active --quiet` returns 3 for that and would never fire. Match the state
 # name instead. Both probes are needed: the unit covers offsite-copy.sh's 60s retry sleeps
 # (no restic process exists then), the pgrep covers a copy started by hand outside systemd.
-# NixOS: a one-off seed of the "irreplaceable" set (`restic backup --tag seed ...`, started by
-# hand) holds a lock on this repo for days on the SMR USB disk, so it counts as a running copy.
+# NixOS: a one-off seed of the "irreplaceable" set (restic-seed-irreplaceable.service, or a
+# `restic backup --tag seed ...` started by hand) holds a lock on this repo for days on the SMR
+# USB disk, so it counts as a running copy for the lock handling below, and the nightly run does
+# not back that set up a second time meanwhile (see the irreplaceable group).
+seed_running(){
+  case "$(systemctl is-active restic-seed-irreplaceable.service 2>/dev/null)" in
+    active|activating|deactivating) return 0 ;;
+  esac
+  pgrep -f 'restic.*--tag seed' >/dev/null 2>&1
+}
 copy_running(){
   case "$(systemctl is-active restic-offsite.service 2>/dev/null)" in
     active|activating|reloading|deactivating) return 0 ;;
   esac
   pgrep -f 'restic.*--from-repo' >/dev/null 2>&1 && return 0
-  pgrep -f 'restic.*--tag seed' >/dev/null 2>&1 && return 0
+  seed_running && return 0
   return 1
 }
 
@@ -81,10 +89,20 @@ rc_main=$?
 # NixOS: the small irreplaceable shares were in no restic set at all (README § Decisions). A
 # separate path group, so the main set above keeps its own parent snapshot; the shares keep a
 # #recycle bin (Samba recycle VFS) that must not be backed up.
-"$RESTIC_BIN" backup --tag scheduled --tag irreplaceable --host "$SNAPSHOT_HOST" \
-  --exclude-file="$EXCLUDE_FILE" --exclude '**/#recycle' \
-  /volume1/Projects /volume1/Games/Saves /volume1/Archive/tm-geoshots /volume1/Resources
-rc_irr=$?
+# While the seed job is still uploading that very data (one restic call per directory), a second
+# backup of it would only fight the seed for the SMR disk: skip the group this cycle, say so, and
+# report it in status.json ("irreplaceable_skipped"). The seed's snapshots are per directory, so
+# the first run after it has no parent: it reads and hashes everything, dedup keeps the writes small.
+irr_skipped=false
+if seed_running; then
+  echo "-- seed job running: skipping the irreplaceable group this cycle"
+  rc_irr=0; irr_skipped=true
+else
+  "$RESTIC_BIN" backup --tag scheduled --tag irreplaceable --host "$SNAPSHOT_HOST" \
+    --exclude-file="$EXCLUDE_FILE" --exclude '**/#recycle' \
+    /volume1/Projects /volume1/Games/Saves /volume1/Archive/tm-geoshots /volume1/Resources
+  rc_irr=$?
+fi
 
 # One rc for both groups: a real failure (anything but 0/3) in either one wins, else 3 if either
 # saw unreadable files, else 0. status.json keeps the two raw codes next to it.
@@ -96,7 +114,7 @@ for r in "$rc_main" "$rc_irr"; do
     *) rc=$r; break ;;
   esac
 done
-echo "-- backup groups: main rc=$rc_main, irreplaceable rc=$rc_irr -> rc=$rc"
+echo "-- backup groups: main rc=$rc_main, irreplaceable rc=$rc_irr (skipped=$irr_skipped) -> rc=$rc"
 
 if copy_running; then
   echo "-- offsite copy/seed in progress: deferring forget+check (live lock; unlock would not help)"
@@ -158,11 +176,12 @@ fi
 
 # World-readable status.json for the home-briefing dashboard. The restic dir is root-only,
 # so write one level up in /volume2/docker (jonaa/docker-group readable). Never fatal.
-# NixOS: backup_rc is the folded rc; backup_main_rc / backup_irreplaceable_rc are new, additive.
+# NixOS: backup_rc is the folded rc; backup_main_rc / backup_irreplaceable_rc / irreplaceable_skipped
+# are new, additive.
 "$RESTIC_BIN" snapshots --json >"$DUMPS/.snaps.json" 2>/dev/null || true
-python3 - "$rc" "$fr" "$ck" "$status" "$days_unverified" "$note" "$remedy" "$rc_main" "$rc_irr" <<'PYEOF' || true
+python3 - "$rc" "$fr" "$ck" "$status" "$days_unverified" "$note" "$remedy" "$rc_main" "$rc_irr" "$irr_skipped" <<'PYEOF' || true
 import json, sys, os, datetime
-rc, fr, ck, status, days, note, remedy, rc_main, rc_irr = sys.argv[1:10]
+rc, fr, ck, status, days, note, remedy, rc_main, rc_irr, irr_skipped = sys.argv[1:11]
 try:
     snaps = json.load(open("/volume2/docker/restic/dumps/.snaps.json"))
 except Exception:
@@ -175,6 +194,7 @@ out = {
     "backup_rc": int(rc),
     "backup_main_rc": int(rc_main),
     "backup_irreplaceable_rc": int(rc_irr),
+    "irreplaceable_skipped": irr_skipped == "true",
     # A deferred step never ran, so it has no real exit code. Keep reporting 11 ("failed to
     # lock the repository") for consumers that already key on that, and carry the real story
     # in "deferred" / "check" / "remedy" so the dashboard stops advising `restic unlock`.

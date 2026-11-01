@@ -10,6 +10,7 @@
 {
   config,
   pkgs,
+  utils,
   ...
 }:
 let
@@ -22,11 +23,25 @@ let
   resticDir = "/volume2/docker/restic";
 
   # Paths the scripts write to or read from. Backing up an empty /volume1 would put empty snapshots
-  # into the repo and let forget age out the good ones, so neither unit starts without both pools.
+  # into the repo and let forget age out the good ones, so the nightly run does not start without
+  # both pools.
   pools = [
     "/volume1"
     "/volume2"
   ];
+  mountUnit = path: "${utils.escapeSystemdPath path}.mount";
+  # mnt-tier1\x2dbackup.mount. Ordering only: a missing USB disk is a graceful "skip" in the
+  # scripts, never a failed unit.
+  usb = mountUnit "/mnt/tier1-backup";
+
+  # Requisite+After, deliberately NOT RequiresMountsFor (= Requires+After): that would MOUNT a pool
+  # an admin unmounted on purpose (an hours-long `btrfs check`) when the 03:30 timer fires. With
+  # Requisite= a boot still waits for the mounts and any later start fails fast while one is not
+  # mounted. AssertPathIsMountPoint stays as the second guard (a "pool" that is just a directory).
+  guard = paths: {
+    requisite = map mountUnit paths;
+    unitConfig.AssertPathIsMountPoint = paths;
+  };
 
   # What restic.env sets on UGOS, repeated so the units are self-describing. The EnvironmentFile
   # wins over Environment= in systemd, so a value that differs there still takes effect; the one
@@ -38,12 +53,6 @@ let
     RESTIC_REPO_SUBDIR = "restic";
     RESTIC_CACHE_DIR = "${resticDir}/cache";
   };
-
-  # RequiresMountsFor is a no-op for a path without a mount unit; the assert fails the start instead.
-  mountGuards = paths: {
-    RequiresMountsFor = paths;
-    AssertPathIsMountPoint = paths;
-  };
 in
 {
   environment.systemPackages = [
@@ -51,17 +60,17 @@ in
     scripts.restic-offsite-prune # manual: `sudo restic-offsite-prune`
   ];
 
-  systemd.services.restic-backup = {
+  systemd.services.restic-backup = guard pools // {
     description = "restic tier-1 backup to USB";
-    wants = [
-      "network-online.target"
-      "docker.service" # pg_dumpall via `docker exec`
-    ];
+    wants = [ "network-online.target" ];
+    # docker.service is After= only (pg_dumpall via `docker exec`): a Wants= would start a docker
+    # that was stopped on purpose.
     after = [
       "network-online.target"
       "docker.service"
-    ];
-    unitConfig = mountGuards pools;
+    ]
+    ++ map mountUnit pools
+    ++ [ usb ];
     inherit environment;
     serviceConfig = {
       Type = "oneshot";
@@ -86,13 +95,16 @@ in
     };
   };
 
-  systemd.services.restic-offsite = {
+  # Key, log and retry state live on pool2; the copy itself only reads the USB repo, so a dead
+  # pool1 must not stop it from shipping what is already in the local repo.
+  systemd.services.restic-offsite = guard [ "/volume2" ] // {
     description = "restic offsite copy to Hetzner storage box";
     wants = [ "network-online.target" ];
-    after = [ "network-online.target" ];
-    # Key, log and retry state live on pool2; the copy itself only reads the USB repo, so a dead
-    # pool1 must not stop it from shipping what is already in the local repo.
-    unitConfig = mountGuards [ "/volume2" ];
+    after = [
+      "network-online.target"
+      (mountUnit "/volume2")
+      usb
+    ];
     inherit environment;
     serviceConfig = {
       Type = "oneshot";

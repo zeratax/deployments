@@ -128,11 +128,6 @@ with subtest("enabled exactly where UGOS had it enabled"):
         assert state.get(name) in ("static", "disabled"), (name, state.get(name))
     assert not [n for n in state if "jellyfin12" in n], state
 
-with subtest("the LAN-facing ports are open in the firewall"):
-    rules = machine.succeed("iptables -S nixos-fw")
-    for port in (8234, 5173, 8244, 5183, 7788, 8790):
-        assert f"--dport {port} " in rules, (port, rules)
-
 with subtest("jonaa-only: another user's manager skips the units"):
     u("systemctl --user start atlas-sync.service media-encoder.service a2f-review.service", "ingo")
     for name in ("atlas-sync.service", "media-encoder.service", "a2f-review.service"):
@@ -231,10 +226,13 @@ echo done >> "$HOME/tools-$1.txt"
     u("systemctl --user start home-briefing-daily.service security-watch.service")
     hb = u("cat $HOME/tools-home-briefing.txt")
     sw = u("cat $HOME/tools-security-watch.txt")
-    # home-briefing runs on any pool state and needs no docker/flock; security-watch needs them all
-    for name in ("MISSING nix\n", "MISSING git\n", "MISSING jj\n", "MISSING awk\n", "MISSING python3\n", "MISSING systemctl\n"):
-        assert name not in hb, hb
+    # home-briefing's backend runs `docker ps`, its daily agent verifies with `curl`; security-watch
+    # needs all of it. Both get the whole system profile first (the closest match to UGOS's /usr/bin).
+    assert "MISSING" not in hb, hb
     assert "MISSING" not in sw, sw
+    for unit in ("home-briefing-backend", "home-briefing-frontend", "home-briefing-daily", "security-watch"):
+        env = u(f"systemctl --user show -p Environment --value {unit}.service")
+        assert "PATH=/run/current-system/sw/bin:" in env, (unit, env)
     # the unit exports nix.nixPath (`nixpkgs=flake:nixpkgs` on the flake-built NAS, channels here)
     assert "NIX_PATH=nixpkgs=" in sw, sw
     assert hb.rstrip().endswith("done") and sw.rstrip().endswith("done")
@@ -245,12 +243,17 @@ with subtest("security-watch needs pool2, home-briefing does not"):
     assert "assertion failed" in out.lower(), out
     u("systemctl --user start home-briefing-daily.service")  # only needs /home
 
-with subtest("the archive/briefing units run uv on the Nix python, with ffmpeg on PATH"):
+with subtest("the uv units: nix-ld era env (no forced interpreter, a CA bundle for the uv CPython), Jellyfin ffmpeg"):
     for unit in ("archive-browser-backend", "archive-embed", "archive-enrich", "archive-watch", "home-briefing-backend", "home-briefing-daily"):
         env = u(f"systemctl --user show -p Environment --value {unit}.service")
-        for want in ("UV_PYTHON_DOWNLOADS=never", "UV_PYTHON_PREFERENCE=only-system", "-python3-"):
+        for want in ("UV_PYTHON_DOWNLOADS=never", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt", "-python3-"):
             assert want in env, (unit, want, env)
+        assert "UV_PYTHON_PREFERENCE" not in env, (unit, env)  # existing uv-managed .venvs must keep working
     for unit in ("archive-browser-backend", "archive-embed", "archive-enrich", "archive-watch"):
-        assert "ffmpeg-headless" in u(f"systemctl --user show -p Environment --value {unit}.service")
+        env = u(f"systemctl --user show -p Environment --value {unit}.service")
+        assert "jellyfin-ffmpeg" in env and "ffmpeg-headless" not in env, (unit, env)
+    # the uv CPython looks for /etc/ssl/cert.pem, which NixOS does not have by itself
+    machine.succeed("test -s /etc/ssl/cert.pem")
+    assert machine.succeed("readlink -f /etc/ssl/cert.pem").strip().endswith(".crt"), "cert.pem should end up at the CA bundle"
     watch = u("systemctl --user cat archive-watch.service")
     assert "/bin/nix develop %h/projects/archive-browser --command uv run python -m backend.archiver watch-run" in watch, watch

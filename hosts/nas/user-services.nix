@@ -2,8 +2,11 @@
 # their long why-comments, stay in ./ugos-original/user-units/). Same unit names, enabled exactly
 # where they were enabled on UGOS, all restricted to jonaa. Differences from UGOS:
 #  - nix:     /nix/var/nix/profiles/default/bin/nix -> the system nix
-#  - python:  /usr/bin/python3 -> Nix python3; uv gets only that one (see uvEnv)
-#  - ffmpeg:  /usr/bin/ffmpeg (the UGOS appstore Jellyfin build) -> pkgs.ffmpeg-headless
+#  - python:  /usr/bin/python3 -> Nix python3 on PATH. The existing uv .venvs (uv-managed CPython)
+#    stay: base.nix enables programs.nix-ld, so those generic-linux interpreters run. They want
+#    /etc/ssl/cert.pem, which NixOS lacks: see the etc entry and SSL_CERT_FILE below.
+#  - ffmpeg:  /usr/bin/ffmpeg (UGOS appstore Jellyfin build, 7.1.1-Jellyfin) -> pkgs.jellyfin-ffmpeg
+#    (8.1.x, same fork; the closest nixpkgs has)
 #  - shebangs: /bin/bash does not exist on NixOS, scripts are run through bash explicitly; every
 #    unit has a PATH of exactly the tools it shells out to (a user unit has none of a login shell's)
 #  - the three helper scripts (healthcheck, atlas-sync run/watchdog) are packaged from ./user-scripts
@@ -61,18 +64,29 @@ let
     pkgs.bash
   ];
 
-  # uv must use the Nix python3 on PATH and never fetch or pick a python of its own: the managed
-  # ones under ~/.local/share/uv are generic-linux binaries that do not run on NixOS (no nix-ld).
-  # The project dev shells (archive-browser, home-briefing) bring uv but no python.
+  # For the units whose scripts and agents shell out to whatever they find (home-briefing's `docker ps`
+  # and the daily agent's `curl`, security-watch's docker/flock/awk, ...): the whole system profile
+  # first, the closest match to UGOS's /usr/bin. A string, not config.system.path: it follows the
+  # running system and does not change the unit text with every package. The explicit tools after it
+  # keep the units working where that profile lacks them.
+  sysPath = "/run/current-system/sw";
+
+  # The project dev shells (archive-browser, home-briefing) bring uv but no python; the .venvs hold
+  # uv-managed CPython (runs through nix-ld). uv must never download a new interpreter behind our
+  # back, and the Python stdlib's TLS (home-briefing's urllib HTTPS probes) needs a CA bundle:
+  # that CPython looks for /etc/ssl/cert.pem and hashed /etc/ssl/certs, NixOS has neither, so point
+  # it at the bundle explicitly (the etc entry below is the same fix for everything else).
   uvEnv = {
     UV_PYTHON_DOWNLOADS = "never";
-    UV_PYTHON_PREFERENCE = "only-system";
+    SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
   };
   uvTools = nixTools ++ [ pkgs.python3 ];
 
   # The archive-browser scanners shell out to ffmpeg/ffprobe by bare name (duration, thumbnails,
-  # EBU R128); the project's own flake uses the same package.
-  archiveTools = uvTools ++ [ pkgs.ffmpeg-headless ];
+  # EBU R128) and their probe/loudness numbers were made with UGOS's /usr/bin/ffmpeg, a
+  # 7.1.1-Jellyfin build (the app warns that swapping the ffmpeg changes them). nixpkgs' jellyfin-ffmpeg
+  # is the same fork, 8.1.x, the closest there is (ffmpeg-headless is plain upstream).
+  archiveTools = uvTools ++ [ pkgs.jellyfin-ffmpeg ];
 
   nixPath = lib.concatStringsSep ":" config.nix.nixPath; # for #!/usr/bin/env nix-shell scripts
 
@@ -141,16 +155,13 @@ in
     "flakes"
   ];
 
-  # The LAN-facing dev servers (they bind 0.0.0.0, as on UGOS): archive-browser backend/frontend,
-  # home-briefing backend/frontend, media-encoder, a2f-review.
-  networking.firewall.allowedTCPPorts = [
-    8234
-    5173
-    8244
-    5183
-    7788
-    8790
-  ];
+  # The firewall ports of these LAN-facing dev servers (8234 5173 8244 5183 7788 8790) are opened by
+  # network.nix, not here.
+
+  # Python's TLS stack (the uv-managed CPython of the existing .venvs, but also anything else built
+  # against OpenSSL defaults) looks for /etc/ssl/cert.pem and a hashed /etc/ssl/certs; NixOS has only
+  # the bundle under certs/. Without this every HTTPS probe of home-briefing's collectors fails.
+  environment.etc."ssl/cert.pem".source = "/etc/ssl/certs/ca-certificates.crt";
 
   # The project scripts called by the units still hardcode the Determinate-installer nix
   # (home-briefing deploy/run_brief.sh, security-watch deploy/run.sh, audio2funscript
@@ -349,7 +360,14 @@ in
         wants = net;
         partOf = [ "home-briefing.target" ];
         wantedBy = [ "home-briefing.target" ];
-        path = uvTools;
+        path = [
+          sysPath
+        ]
+        ++ uvTools
+        ++ [
+          docker
+          pkgs.curl
+        ];
         environment = uvEnv;
         serviceConfig = {
           Type = "simple";
@@ -368,7 +386,7 @@ in
         wants = net;
         partOf = [ "home-briefing.target" ];
         wantedBy = [ "home-briefing.target" ];
-        path = nixTools;
+        path = [ sysPath ] ++ nixTools;
         serviceConfig = {
           Type = "simple";
           WorkingDirectory = "${proj}/home-briefing/frontend";
@@ -385,10 +403,17 @@ in
       home-briefing-daily = mkUnit {
         description = "Home Briefing daily build (collect data + evolve the page)";
         after = net;
-        # run_brief.sh: nix develop (uv, jj, claude from the dev shell), systemctl try-restart, awk.
-        path = uvTools ++ [
+        # run_brief.sh: nix develop (uv, jj, claude from the dev shell), systemctl try-restart, awk;
+        # the agent it starts verifies its work with docker and curl.
+        path = [
+          sysPath
+        ]
+        ++ uvTools
+        ++ [
           pkgs.jujutsu
           pkgs.gawk
+          docker
+          pkgs.curl
         ];
         environment = uvEnv;
         serviceConfig = {
@@ -454,7 +479,11 @@ in
         after = net;
         # deploy/run.sh and its collect.py/update.py/notify.py (#!/usr/bin/env nix-shell): nix-shell
         # + NIX_PATH, python3, docker (inspect, compose up for the auto-update), flock, curl.
-        path = nixTools ++ [
+        path = [
+          sysPath
+        ]
+        ++ nixTools
+        ++ [
           pkgs.python3
           pkgs.util-linux
           pkgs.gawk
