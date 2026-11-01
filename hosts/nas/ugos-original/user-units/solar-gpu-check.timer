@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the solar-gpu-guard self-check daily at 13:30
+
+[Timer]
+OnCalendar=*-*-* 13:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

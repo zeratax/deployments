@@ -1,0 +1,20 @@
+[Unit]
+Description=Archive Browser frontend (Vite dev server, hot-reload)
+After=network-online.target
+Wants=network-online.target
+PartOf=archive-browser.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jonaa/projects/archive-browser/frontend
+# node/npm come from the project flake's dev shell; vite is the project dep
+# in node_modules, run via the `dev` script. Proxies /api + /media to :8234.
+ExecStart=/nix/var/nix/profiles/default/bin/nix develop /home/jonaa/projects/archive-browser --command \
+    npm run dev
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=archive-browser.target

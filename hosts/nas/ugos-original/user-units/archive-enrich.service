@@ -1,0 +1,52 @@
+[Unit]
+Description=Archive reddit-enrich — nightly chunk of the Arctic Shift backlog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jonaa/projects/archive-browser
+# Resolve uv/python from the project flake's dev shell so the unit survives
+# `nix store gc` (no hardcoded /nix/store paths) — same pattern as the
+# backend and watch units.
+#
+# --max-seconds does the chunking, not --limit: throughput swings with how
+# many rows miss (a miss costs a selftext scan, a hit usually resolves on the
+# first request), so a fixed row count has no predictable runtime. Stopping is
+# safe anywhere — rows commit individually and the selector is
+# `reddit_json IS NULL`, so the next night simply resumes.
+#
+# --subreddits gonewildaudio: of archiver.db's 4,695 enriched rows, 4,689
+# resolve there; the other nine subreddits account for six rows in the whole
+# archive, and sweeping them turns a ~8s miss into a ~70s one.
+#
+# --min-delay 6 because 3s still drew Arctic Shift's 422 "slow down" throttle
+# under sustained load (12 give-ups in 25 rows). A 422 give-up is recorded as
+# "not found", which is indistinguishable from "never posted to reddit", so
+# being too fast actively corrupts the signal rather than merely being rude.
+ExecStart=/nix/var/nix/profiles/default/bin/nix develop /home/jonaa/projects/archive-browser --command \
+    uv run python -m backend.archiver reddit-enrich \
+        --subreddits gonewildaudio --min-delay 6 --max-seconds 4800
+# Carry what the enrich just found over to archive.db. reddit-enrich only
+# writes archiver.db; before this, a newly found post reached
+# items.reddit_url only at the next --retag/rescan (447 soundgasm items sat in
+# that gap on 2026-10-07). Local and exact: no network, fills NULLs only.
+# The leading `-` keeps a failed sync from marking the enrich run failed —
+# the enrich already committed its rows, and the next night retries the sync.
+# It only runs after a SUCCESSFUL ExecStart, inside the same TimeoutStartSec
+# (it takes seconds; the 900s of slack above --max-seconds covers it).
+ExecStartPost=-/nix/var/nix/profiles/default/bin/nix develop /home/jonaa/projects/archive-browser --command \
+    uv run python -m backend.scripts.backfill_reddit_links --local --run
+
+# Backstop only — the run should stop itself at --max-seconds well before
+# this. Deliberately larger than 4800 so a normal night exits 0 with a summary
+# rather than being SIGTERMed into a failed unit.
+#
+# TimeoutStartSec, NOT RuntimeMaxSec: systemd ignores RuntimeMaxSec for
+# Type=oneshot ("has no effect in combination with Type=oneshot"), so writing
+# it here would leave the unit with no time bound at all. For a oneshot the
+# whole run IS the start job, so TimeoutStartSec is what bounds it.
+TimeoutStartSec=5700
+
+# Triggered solely by archive-enrich.timer — no [Install]/WantedBy so it is
+# never pulled in by archive-browser.target.

@@ -1,0 +1,15 @@
+[Unit]
+Description=KMM weekly download (download.py --site kmm) — runs after the weekly quota resets
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jonaa/projects/pf
+Environment=TMPDIR=/home/jonaa/.cache/pf-tmp
+# nix is not on the minimal systemd PATH; invoke it via a login-ish bash and set a
+# durable TMPDIR so headless Chromium's shared memory survives the whole run.
+ExecStart=/bin/bash -lc 'mkdir -p "$TMPDIR"; export PATH=/nix/var/nix/profiles/default/bin:$PATH; exec nix develop -c uv run python download.py --site kmm'
+StandardOutput=append:/home/jonaa/projects/pf/logs/kmm-download.log
+StandardError=append:/home/jonaa/projects/pf/logs/kmm-download.log
+TimeoutStartSec=6h

@@ -1,0 +1,20 @@
+[Unit]
+Description=Home Briefing frontend (Vite dev server, hot-reload)
+After=network-online.target
+Wants=network-online.target
+PartOf=home-briefing.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jonaa/projects/home-briefing/frontend
+# node/npm come from the project flake's dev shell; vite is a project dep.
+# Proxies /api -> :8244 (see vite.config.ts).
+ExecStart=/nix/var/nix/profiles/default/bin/nix develop /home/jonaa/projects/home-briefing --command \
+    npm run dev
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=home-briefing.target

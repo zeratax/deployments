@@ -58,12 +58,32 @@
           specialArgs = { inherit inputs; };
           modules = [ ./hosts/${host} ];
         };
+
+      # The NAS tracks nixos-unstable (→ 26.11 once released): 26.05 would downgrade
+      # Jellyfin/Immich/Paperless below the versions whose DB migrations already ran.
+      nasPkgs = import inputs.nixpkgs-unstable {
+        inherit system;
+        config.allowUnfree = true;
+        overlays = [ (import ./pkgs/overlay.nix) ];
+      };
+      nasTests = import ./hosts/nas/tests {
+        pkgs = nasPkgs;
+        inherit inputs;
+      };
     in
     {
       # ── NixOS systems ───────────────────────────────────────────────
       nixosConfigurations = {
         surface = mkNixos nixpkgs "surface"; # migrated → nixpkgs 26.05
         navi = mkNixos nixpkgs "navi"; # ThinkPad L450 — draft, keeps existing LUKS/LVM/btrfs
+        nas = mkNixos inputs.nixpkgs-unstable "nas"; # UGREEN DXP8800 Plus, see hosts/nas/README.md
+        # RAM-only kexec image for the read-only dry run on the real disks (hosts/nas/dryrun).
+        nas-dryrun = mkNixos inputs.nixpkgs-unstable "nas/dryrun";
+      };
+
+      packages.${system} = {
+        inherit (nasPkgs) ugreen-btrfs-progs;
+        nas-dryrun-kexec = self.nixosConfigurations.nas-dryrun.config.system.build.kexecTree;
       };
 
       # ── Home-manager (re-exported from the dotfiles input) ─────────
@@ -91,9 +111,16 @@
         # navi: NixOS (after the rebuild). Enable once hosts/navi is real.
         # navi = { hostname = "192.168.178.50"; sshUser = "jonaa"; magicRollback = true;
         #   profiles.system.path = deployLib.activate.nixos self.nixosConfigurations.navi; };
+
+        # nas: enable only after the phase-4 install (hosts/nas/README.md). Until then the
+        # box still runs UGOS and a deploy would have nothing to activate.
+        # nas = { hostname = "192.168.178.161"; sshUser = "root"; magicRollback = true;
+        #   profiles.system.path = deployLib.activate.nixos self.nixosConfigurations.nas; };
       };
 
-      # `nix flake check` runs deploy-rs's schema/health checks
-      checks = builtins.mapAttrs (_: lib: lib.deployChecks self.deploy) deploy-rs.lib;
+      # `nix flake check` runs deploy-rs's schema/health checks, plus the NAS VM tests.
+      checks = nixpkgs.lib.recursiveUpdate (builtins.mapAttrs (
+        _: lib: lib.deployChecks self.deploy
+      ) deploy-rs.lib) { ${system} = nasTests; };
     };
 }

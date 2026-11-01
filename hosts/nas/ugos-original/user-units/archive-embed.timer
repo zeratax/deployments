@@ -1,0 +1,21 @@
+[Unit]
+Description=Nightly transcript import + embeddings build timer
+
+[Timer]
+# 06:30 (+ up to 20m jitter) — scheduled AFTER archive-watch.timer (05:10 +
+# 20m jitter, so it starts by 05:30 and ingests the day's new audios) so
+# freshly-watched items already have rows before this run's incremental
+# transcript import / embed build looks for work. Same time-based-gap
+# pattern as archive-enrich.timer (which stays clear of archive-watch for a
+# different shared resource, Arctic Shift); here the concern is CPU/iGPU
+# contention with a long watch-run rather than a shared API quota.
+# Persistent catches up a missed run after the NAS was off — unlike
+# archive-enrich's backlog, transcripts/embeddings accumulate real work
+# every day (kaine transcribing, users tagging/adding items), so a missed
+# night should not just be skipped.
+OnCalendar=*-*-* 06:30:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

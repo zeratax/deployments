@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Tier-1 restic backup: resolve+mount USB by label, dump DBs, back up, prune, check.
+set -uo pipefail
+: "${RESTIC_BIN:?}"; : "${RESTIC_PASSWORD_FILE:?}"; : "${RESTIC_USB_LABEL:?}"; : "${RESTIC_REPO_SUBDIR:?}"
+DIR=/volume2/docker/restic; DUMPS="$DIR/dumps"; LOG="$DIR/backup.log"
+exec >>"$LOG" 2>&1
+echo "===== $(date '+%F %T') restic backup start ====="
+DEV=$(blkid -L "$RESTIC_USB_LABEL" 2>/dev/null)
+if [ -z "$DEV" ]; then echo "backup USB (LABEL=$RESTIC_USB_LABEL) not present — skipping."; exit 0; fi
+MP=$(findmnt -nfro TARGET "$DEV" 2>/dev/null | head -1)
+if [ -z "$MP" ]; then MP=/mnt/tier1-backup; mkdir -p "$MP"; mount "$DEV" "$MP" || { echo "mount $DEV failed"; exit 1; }; fi
+export RESTIC_REPOSITORY="$MP/$RESTIC_REPO_SUBDIR" RESTIC_PASSWORD_FILE
+echo "repo: $RESTIC_REPOSITORY"
+if ! "$RESTIC_BIN" cat config >/dev/null 2>&1; then echo "repo not initialized — skipping."; exit 0; fi
+
+# A LIVE lock is not a stale lock. `offsite-copy.sh` holds a lock on THIS repo for as long
+# as the copy runs (multi-day when the delta is large), and `restic unlock` will NOT clear
+# it — unlock only removes locks nobody is refreshing. So detect a running copy first and
+# treat this cycle's prune+check as deferred rather than failed.
+# History: 2026-08-02 (3 nights lost), 2026-08-03..06, 2026-08-10 — see hosts/nas/NOTES.md.
+# NB: restic-offsite is Type=oneshot, so while it runs it sits in "activating", NOT
+# "active" — `is-active --quiet` returns 3 for that and would never fire. Match the state
+# name instead. Both probes are needed: the unit covers offsite-copy.sh's 60s retry sleeps
+# (no restic process exists then), the pgrep covers a copy started by hand outside systemd.
+copy_running(){
+  case "$(systemctl is-active restic-offsite.service 2>/dev/null)" in
+    active|activating|reloading|deactivating) return 0 ;;
+  esac
+  pgrep -f 'restic.*--from-repo' >/dev/null 2>&1 && return 0
+  return 1
+}
+
+# Clear a stale lock left by a crashed/rebooted prior run (else prune+check silently fail),
+# but never while a copy is live — there is nothing stale to clear then.
+if copy_running; then
+  echo "-- offsite copy running: skipping unlock (its lock is live, not stale)"
+else
+  "$RESTIC_BIN" unlock
+fi
+
+mkdir -p "$DUMPS"
+dump(){ echo "-- dump $1"; docker exec "$2" pg_dumpall -U "$3" > "$DUMPS/$1.sql" && echo "   ok" || echo "   WARN: $1 failed"; }
+dump immich immich_postgres postgres
+dump paperless paperless-db paperless
+dump jellystat jellystat-db jellystat
+
+echo "-- dump archive-browser (sqlite)"
+/usr/bin/python3 - <<'EOF' && echo "   ok" || echo "   WARN: archive-browser failed"
+import sqlite3
+src = sqlite3.connect("file:/volume2/docker/archive-browser/archive.db?mode=ro", uri=True)
+dst = sqlite3.connect("/volume2/docker/restic/dumps/archive-browser.db")
+with dst:
+    src.backup(dst)
+dst.close(); src.close()
+EOF
+
+"$RESTIC_BIN" backup --tag scheduled --exclude-file="$DIR/exclude.txt" \
+  /volume1/@home/jonaa \
+  /volume1/Media/Photos /volume1/Paperless /volume2/docker
+rc=$?
+if copy_running; then
+  echo "-- offsite copy in progress: deferring forget+check (live lock; unlock would not help)"
+  fr=-1; ck=-1
+else
+  "$RESTIC_BIN" forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 6; fr=$?
+  "$RESTIC_BIN" check --read-data-subset=2%; ck=$?
+  # A copy that started mid-run takes the lock out from under us: same situation, same verdict.
+  if copy_running && [ "$fr" = 11 ] && [ "$ck" = 11 ]; then
+    echo "-- offsite copy started mid-run: treating forget/check rc=11 as deferred"
+    fr=-1; ck=-1
+  fi
+fi
+
+# Age of the last SUCCESSFUL verify. A single deferred night is routine; a deferral that
+# never resolves means the copy is stuck, and that must still go red. This is also the
+# stale-lock age signal the home-briefing page asked for on 2026-08-10.
+VSTATE="$DIR/.verify-state"
+[ "$ck" = 0 ] && date +%s >"$VSTATE"
+last_ok=$(cat "$VSTATE" 2>/dev/null); case "$last_ok" in ''|*[!0-9]*) last_ok=0;; esac
+if [ "$last_ok" -gt 0 ]; then
+  days_unverified=$(( ( $(date +%s) - last_ok ) / 86400 ))
+else
+  days_unverified=-1
+fi
+
+echo "===== $(date '+%F %T') done: backup=$rc forget=$fr check=$ck unverified=${days_unverified}d ====="
+
+# restic backup exit 3 = a snapshot WAS created, but some source files couldn't be read
+# (live/transient files in the docker volumes — sockets, in-flight DB files). That's a
+# warning, not a backup failure — don't fail the unit on it. Codes 1/2 are real failures.
+# fr/ck = -1 means "deferred — an offsite copy holds the lock". Also not a failure, until
+# it has gone on long enough that verification is genuinely overdue.
+MAX_UNVERIFIED_DAYS=${MAX_UNVERIFIED_DAYS:-8}
+status=success; note=""; remedy=""
+if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then
+  echo "WARN: backup step FAILED (rc=$rc)"
+  status=failed; note="backup step failed (rc=$rc)"
+elif [ "$fr" = -1 ]; then
+  status=deferred
+  note="offsite copy holds a live lock — this cycle's prune + verify were skipped"
+  remedy="none needed: wait for restic-offsite to finish. 'restic unlock' does NOT clear a live lock."
+  if [ "$days_unverified" -gt "$MAX_UNVERIFIED_DAYS" ]; then
+    status=failed
+    note="repo unverified for ${days_unverified}d (limit ${MAX_UNVERIFIED_DAYS}d) — the offsite copy has held the lock too long"
+    remedy="check 'systemctl status restic-offsite'; stop it to let prune+check run."
+  fi
+  echo "NOTE: $note"
+elif [ "$fr" != 0 ] || [ "$ck" != 0 ]; then
+  echo "WARN: a step FAILED (backup=$rc forget=$fr check=$ck)"
+  status=failed; note="forget/check failed (forget=$fr check=$ck)"
+  if [ "$fr" = 11 ] || [ "$ck" = 11 ]; then
+    remedy="repo locked with NO copy running — that is a genuine stale lock: 'restic unlock'."
+  fi
+elif [ "$rc" = 3 ]; then
+  echo "NOTE: backup rc=3 — some source files unreadable, snapshot still created (treated as success)."
+  note="some source files unreadable (rc=3); snapshot still created"
+fi
+
+# World-readable status.json for the home-briefing dashboard. The restic dir is root-only,
+# so write one level up in /volume2/docker (jonaa/docker-group readable). Never fatal.
+"$RESTIC_BIN" snapshots --json >"$DUMPS/.snaps.json" 2>/dev/null || true
+/usr/bin/python3 - "$rc" "$fr" "$ck" "$status" "$days_unverified" "$note" "$remedy" <<'PYEOF' || true
+import json, sys, os, datetime
+rc, fr, ck, status, days, note, remedy = sys.argv[1:8]
+try:
+    snaps = json.load(open("/volume2/docker/restic/dumps/.snaps.json"))
+except Exception:
+    snaps = []
+latest = snaps[-1] if snaps else {}
+deferred = ck == "-1"
+out = {
+    "job": "restic-backup",
+    "result": status,
+    "backup_rc": int(rc),
+    # A deferred step never ran, so it has no real exit code. Keep reporting 11 ("failed to
+    # lock the repository") for consumers that already key on that, and carry the real story
+    # in "deferred" / "check" / "remedy" so the dashboard stops advising `restic unlock`.
+    "forget_rc": 11 if deferred else int(fr),
+    "check_rc": 11 if deferred else int(ck),
+    "deferred": deferred,
+    "snapshot_count": len(snaps),
+    "latest_snapshot_time": latest.get("time"),
+    "latest_snapshot_id": latest.get("short_id"),
+    "check": "deferred" if deferred else ("ok" if ck == "0" else "failed"),
+    "days_unverified": int(days),
+    "note": note,
+    "remedy": remedy,
+    "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+}
+p = "/volume2/docker/restic-status.json"
+tmp = p + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(out, f, indent=2)
+os.replace(tmp, p)
+os.chmod(p, 0o644)
+PYEOF
+
+[ "$status" = failed ] && exit 1
+exit 0

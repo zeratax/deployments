@@ -1,0 +1,32 @@
+[Unit]
+Description=Archive Browser backend (FastAPI, hot-reload)
+After=network-online.target
+Wants=network-online.target
+PartOf=archive-browser.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jonaa/projects/archive-browser
+# Resolve uv/python from the project flake's dev shell so the unit
+# survives `nix store gc` (no hardcoded /nix/store paths).
+ExecStart=/nix/var/nix/profiles/default/bin/nix develop /home/jonaa/projects/archive-browser --command \
+    uv run uvicorn backend.main:app --reload --reload-dir backend \
+    --host 0.0.0.0 --port 8234 \
+    --timeout-graceful-shutdown 5
+Restart=on-failure
+RestartSec=3
+# --timeout-graceful-shutdown: a reload otherwise waits forever on an open
+# /media stream (paused video on the phone) and the API hangs (2026-10-02).
+# uvicorn --reload spawns a watcher + worker; keep them in one cgroup.
+#
+# --reload-dir backend: WITHOUT it the watcher rglobs the whole WorkingDirectory
+# every 0.25 s — 5.1 GB / 25,453 files / 3,374 dirs, including data/ and 137
+# node_modules. Measured 2026-10-25, same app on this box: 40% of a core
+# CONTINUOUSLY vs 0% scoped to backend/ (it had burned 5h36m of CPU in 13h).
+# backend/ is 5.8 MB and holds every .py that matters; data/ contains zero .py,
+# so watching it bought nothing. The frontend is Vite's job, not this watcher's.
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=archive-browser.target

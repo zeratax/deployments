@@ -1,0 +1,10 @@
+[Unit]
+Description=Jellyfin 12 upgrade watch — is Moonbase/Media Bar 12.x-ready yet?
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/jonaa/scripts/jellyfin12-watch.sh
+
+# Triggered solely by jellyfin12-watch.timer — no [Install] so nothing else pulls it in.

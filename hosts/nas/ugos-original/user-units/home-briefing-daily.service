@@ -1,0 +1,9 @@
+[Unit]
+Description=Home Briefing daily build (collect data + evolve the page)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jonaa/projects/home-briefing
+ExecStart=/home/jonaa/projects/home-briefing/deploy/run_brief.sh
+TimeoutStartSec=1800

@@ -1,0 +1,16 @@
+[Unit]
+Description=NAS Media Encoder (Jellyfin library -> TV-friendly MP4 web app)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Points at the nix-built wrapper (created by `nix build`, kept alive by the
+# ./result gc-root in the project dir).
+ExecStart=/volume2/docker/media-encoder/result/bin/media-encoder
+Restart=on-failure
+RestartSec=3
+Environment=ME_PORT=7788
+Environment=DOCKER_HOST=unix:///var/run/docker.sock
+
+[Install]
+WantedBy=default.target

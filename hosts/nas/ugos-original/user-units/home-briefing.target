@@ -1,0 +1,7 @@
+[Unit]
+Description=Home Briefing (backend + frontend, hot-reload)
+# Start/stop both dev servers together: `systemctl --user start home-briefing.target`
+Wants=home-briefing-backend.service home-briefing-frontend.service
+
+[Install]
+WantedBy=default.target

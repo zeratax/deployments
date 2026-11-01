@@ -1,0 +1,16 @@
+[Unit]
+Description=Probe the Archive Browser backend every minute
+
+[Timer]
+# 2 min after login/boot, then every minute. The backend takes ~30 s to come
+# up through `nix develop`, so starting sooner would probe a unit that is
+# legitimately still starting.
+OnStartupSec=2min
+OnUnitActiveSec=1min
+# The probe must run on a fixed cadence; skipping while the machine slept is
+# correct (nothing was serving anyway).
+AccuracySec=10s
+Unit=archive-browser-healthcheck.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=atlas Obsidian vault continuous sync (obsidian-headless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.obsidian-sync/run.sh
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

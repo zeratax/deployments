@@ -1,0 +1,24 @@
+[Unit]
+Description=Nightly reddit-enrich backlog timer
+
+[Timer]
+# 02:30 (+ up to 20m jitter). The time is chosen to stay CLEAR OF
+# archive-watch.timer (05:10 + 20m jitter), which hits the same Arctic Shift
+# quota: concurrent selftext searches are precisely what provokes the 422
+# throttle, and a throttled lookup is recorded as "not found", i.e. it looks
+# identical to "this audio was never posted to reddit".
+#
+# Worst case here is 02:50 + 4800s budget = 04:10 (05:35 hard backstop via
+# RuntimeMaxSec), against a watch run starting no earlier than 05:10. Keep
+# that margin if you retune either unit.
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=20m
+
+# Deliberately NOT Persistent=true, unlike archive-watch. A missed night costs
+# nothing — the backlog is static and the next run picks up exactly where this
+# one would have. Catching up on boot would instead fire the crawl at an
+# arbitrary time, possibly straight into the watch run's window.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

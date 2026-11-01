@@ -1,0 +1,12 @@
+[Unit]
+Description=restic tier-1 backup to USB
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/volume2/docker/restic/restic.env
+ExecStart=/volume2/docker/restic/backup.sh
+Nice=15
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle

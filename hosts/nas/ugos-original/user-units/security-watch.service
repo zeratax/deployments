@@ -1,0 +1,9 @@
+[Unit]
+Description=security-watch weekly check (collect + low-risk auto-update + agent report)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jonaa/projects/security-watch
+ExecStart=/home/jonaa/projects/security-watch/deploy/run.sh
+TimeoutStartSec=10800

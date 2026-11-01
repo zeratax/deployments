@@ -1,0 +1,13 @@
+[Unit]
+Description=Check every 10 min that atlas-sync is still actually syncing
+
+[Timer]
+# 10-minute cadence against a 15-minute silence window: worst-case detection is
+# ~25 min, versus the 2.5 days the wedge of 2026-08-02 went unnoticed.
+OnBootSec=5min
+OnUnitActiveSec=10min
+AccuracySec=1min
+Unit=atlas-sync-watchdog.service
+
+[Install]
+WantedBy=timers.target

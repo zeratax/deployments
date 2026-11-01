@@ -1,0 +1,9 @@
+[Unit]
+Description=a2f review server
+
+[Service]
+ExecStart=%h/.local/state/a2f-review/profile/bin/a2f-review --port 8790 --data %h/a2f-data --db %h/a2f-data/review/review.db --token-file %h/a2f-data/review/token --handy-key-file %h/.config/a2f-review/handy-app-key --allowed-origins http://192.168.178.161:8790
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

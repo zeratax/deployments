@@ -1,0 +1,18 @@
+[Unit]
+Description=Archive watch — daily Reddit author check and auto-archive
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jonaa/projects/archive-browser
+# Resolve uv/python from the project flake's dev shell so the unit survives
+# `nix store gc` (no hardcoded /nix/store paths) — same pattern as the
+# backend unit. ffmpeg is picked up from the host (/usr/bin) for the
+# loudness/duration passes.
+ExecStart=/nix/var/nix/profiles/default/bin/nix develop /home/jonaa/projects/archive-browser --command \
+    uv run python -m backend.archiver watch-run
+
+# Triggered solely by archive-watch.timer — no [Install]/WantedBy so it is
+# never pulled in by archive-browser.target (the always-on backend+frontend
+# group) or restarted alongside it.

@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily archive watch timer
+
+[Timer]
+# Daily at 05:10 (+ up to 20m jitter to be polite to the shared Arctic Shift
+# quota). Persistent catches up a missed run after the NAS was off.
+OnCalendar=*-*-* 05:10:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

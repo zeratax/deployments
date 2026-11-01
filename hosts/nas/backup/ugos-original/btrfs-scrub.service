@@ -1,0 +1,9 @@
+[Unit]
+Description=btrfs scrub all data pools
+After=multi-user.target
+
+[Service]
+Type=oneshot
+# non-blocking: kick off the kernel scrubs and exit (avoids oneshot start-timeout on the ~multi-day HDD scrub)
+ExecStart=/usr/bin/btrfs scrub start /volume1
+ExecStart=/usr/bin/btrfs scrub start /volume2

@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly restic offsite copy to Hetzner
+
+[Timer]
+OnCalendar=Sun 04:30
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

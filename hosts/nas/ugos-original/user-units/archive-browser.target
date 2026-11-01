@@ -1,0 +1,7 @@
+[Unit]
+Description=Archive Browser (backend + frontend, hot-reload)
+# Start/stop both dev servers together: `systemctl --user start archive-browser.target`
+Wants=archive-browser-backend.service archive-browser-frontend.service
+
+[Install]
+WantedBy=default.target

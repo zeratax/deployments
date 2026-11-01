@@ -1,0 +1,8 @@
+[Unit]
+Description=Watchdog for atlas-sync (restart it if it wedges silently)
+# Only meaningful when the thing it guards is loaded.
+After=atlas-sync.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.obsidian-sync/watchdog.sh

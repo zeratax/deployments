@@ -1,0 +1,11 @@
+[Unit]
+Description=restic offsite copy to Hetzner storage box
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/volume2/docker/restic/restic.env
+ExecStart=/volume2/docker/restic/offsite-copy.sh
+Nice=15
+IOSchedulingClass=idle

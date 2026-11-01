@@ -1,0 +1,12 @@
+[Unit]
+Description=Solar-gpu-waker (WoL kaine from the NAS when solar surplus returns)
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/solar-gpu-waker/config.env
+ExecStart=/usr/bin/python3 %h/.local/bin/solar-gpu-waker.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

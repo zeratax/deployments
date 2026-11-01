@@ -1,0 +1,60 @@
+[Unit]
+Description=Archive nightly incremental — transcript import + embeddings build
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/jonaa/projects/archive-browser
+# rich.Console has no tty to measure under systemd and falls back to 80
+# columns, which wraps the embeddings build's one-line "Done in ..., embedded
+# N, skipped ..." summary across two journal lines and breaks a plain
+# `journalctl | grep Done`. Force a wide fixed width instead.
+Environment=COLUMNS=300
+# Resolve uv/python from the project flake's dev shell so the unit survives
+# `nix store gc` (no hardcoded /nix/store paths) — same pattern as the
+# backend/watch/enrich units.
+#
+# Two steps, in order, both incremental/idempotent — see
+# backend/embeddings/CLAUDE.md "Nightly incremental run":
+#   1. Fold in any new/changed .txt transcript sidecars written by
+#      archive-transcribe on kaine (mtime-compared, so a no-op night costs one
+#      cheap stat() per audio/video item).
+#   2. (Re-)embed anything whose derived embed text changed since its last
+#      embed for the current model (text_hash-compared) — an item that just
+#      got a transcript in step 1 is exactly the case this catches.
+# If step 1 fails, systemd skips step 2 for tonight (default oneshot
+# behaviour for multiple ExecStart= lines); the next night's run is
+# unaffected since both steps re-derive their own diff from scratch.
+ExecStart=/nix/var/nix/profiles/default/bin/nix develop /home/jonaa/projects/archive-browser --command \
+    uv run python -m backend.scanners --transcripts
+ExecStart=/nix/var/nix/profiles/default/bin/nix develop /home/jonaa/projects/archive-browser --command \
+    uv run python -m backend.embeddings build
+
+# Be polite to the live backend (same box, same DB, same Ollama instance a
+# search request may be querying concurrently) — this is a long background
+# batch job, not latency-sensitive.
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+# A backlog after a long catch-up run on kaine (thousands of newly
+# transcribed items) can take many hours on the NAS iGPU (~0.2-1 docs/s) —
+# the default 90s TimeoutStartSec would kill a oneshot mid-backlog and lose
+# the whole run's progress up to its last batch commit. There is no
+# meaningful runaway case here (the build always terminates: it either
+# finishes, hits EmbeddingServiceError, or is interrupted), so there is no
+# safety reason to cap it.
+TimeoutStartSec=infinity
+
+# Triggered solely by archive-embed.timer — no [Install]/WantedBy so it is
+# never pulled into archive-browser.target (the always-on backend+frontend
+# group) or restarted alongside it. Concurrency: systemd refuses to start a
+# oneshot that is still active, so if a backlog run is still going when the
+# next day's timer fires, that trigger is simply a no-op — no second
+# instance, no queued run. A manual `python -m backend.embeddings build` run
+# by hand at the same time as this unit is also safe: both share the DB via
+# `PRAGMA busy_timeout=30000` and each commits per batch (see
+# backend/embeddings/CLAUDE.md "Incremental build") — worst case one side
+# waits up to 30s on a write lock; text_hash makes a batch that both runs
+# happen to pick up merely redundant, never corrupting.

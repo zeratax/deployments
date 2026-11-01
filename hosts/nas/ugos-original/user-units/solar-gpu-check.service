@@ -1,0 +1,6 @@
+[Unit]
+Description=Solar-gpu-guard daily self-check (did kaine wake on solar today?)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/bin/solar-gpu-check.py

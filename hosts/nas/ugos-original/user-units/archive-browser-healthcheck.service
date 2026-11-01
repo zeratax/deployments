@@ -1,0 +1,11 @@
+[Unit]
+Description=Restart the Archive Browser backend if it has wedged
+# Not PartOf=archive-browser.target: this must keep watching even if someone
+# stops the target by hand, and it must never drag the target around itself.
+
+[Service]
+Type=oneshot
+# ExecStart is the ONLY thing that may restart the unit. The probe lives in
+# its own script so this file stays readable; see that script for why the
+# check is "two consecutive failures", not one.
+ExecStart=/home/jonaa/.config/systemd/user/archive-browser-healthcheck.sh
