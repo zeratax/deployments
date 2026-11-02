@@ -135,11 +135,8 @@ in
     "wireguard"
   ];
 
-  # UGOS raises the inotify watch limit to 2M for Jellyfin/Sonarr/Radarr realtime monitoring of
-  # the media tree; NixOS defaults it to 524288 (and max_user_instances to 524288, far above
-  # UGOS's 512, so that one needs nothing). mkOverride 900 beats that mkDefault (1000) but still
-  # yields to a plain value from base.nix.
-  boot.kernel.sysctl."fs.inotify.max_user_watches" = lib.mkOverride 900 2000000;
+  # The inotify watch limit the containers' media watchers need (2M, as on UGOS) is set once in
+  # base.nix; a second definition at the same priority is an eval error.
 
   # jonaa runs `docker` / `docker compose` (v2 plugin, part of the nixpkgs docker CLI wrapper via
   # DOCKER_CLI_PLUGIN_DIRS) without sudo. Via the group, not users.users.jonaa.extraGroups: same
