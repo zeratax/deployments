@@ -4,7 +4,8 @@ The gate before anything irreversible (vault plan "hosts/nas/NixOS migration.md"
 UGOS kexecs into a RAM-only NixOS image. The image mounts the pools on a stock kernel after
 clearing the UGACL bit **on dm-snapshot overlays only**, images the UGOS system disk, checks
 the hardware, and reboots back into UGOS. Every physical disk stays read-only throughout.
-Facts: `hosts/nas/README.md`. Image: `default.nix`. VM test: `test.nix`.
+Facts: `hosts/nas/README.md`. Image: `default.nix` on top of `kexec-image.nix`, which the cutover
+installer (`../installer`, its RUNBOOK) shares. VM test: `test.nix`.
 
 ## Guarantees and escape hatches
 
@@ -208,7 +209,8 @@ into a box whose host key nobody verified. Use it only if pulling is impossible.
 
 **Phase 4 gate: nobody proceeds to phase 4 before this passes on the stored image.** There
 is no public UGOS recovery image (support hands one out on request only), so this image is
-the only practical rollback:
+the only practical rollback. The cutover takes a fresh one with the same pipeline (installer
+step 01, `../installer/RUNBOOK.md`) and checks it the same way:
 
 ```sh
 hosts/nas/dryrun/verify-image.sh --hashes $d.sha256 $d.img.zst.age    # on surface, as jonaa
@@ -226,11 +228,12 @@ It needs no root (it uses `nix shell` for its tools) and never writes plaintext 
 The trade-off: plaintext only exists in RAM, so a partition larger than the free tmpfs is
 not checked on surface. On UGOS that is the 109 GiB `/overlay` (p7), and 08 checked it on the
 NAS. `--workdir DIR` checks it on surface too, but then its plaintext sits on that disk until
-the check ends. The script ends with `RESULT: PASS` or `RESULT: FAIL`.
+the check ends. The script ends with `RESULT: PASS` or `RESULT: FAIL`; a pass also prints
+`VERIFIED raw sha256 <hash>`, the hash the cutover's step 05 takes as `--image-verified`.
 
-Rollback, for phase 4's runbook: `age -d -i ~/.config/sops/age/keys.txt $d.img.zst.age |
-zstd -dc` written back to the system NVMe with `dd bs=4M oflag=direct`. Afterwards it must
-hash like `raw` in `$d.sha256`.
+Rollback after phase 4: `installer-rollback-to-ugos --restore-system-disk` writes the
+decrypted image back to the system NVMe (O_DIRECT) and checks it against `raw` in `$d.sha256`,
+while writing and in a second read (`../installer/RUNBOOK.md`, "Rollback").
 
 ## 5. Return to UGOS
 

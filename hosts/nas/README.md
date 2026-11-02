@@ -10,7 +10,8 @@ referenced by path only.
 - **Two-step cutover.** Step A swaps the OS and keeps every container exactly as
   it is (same images, same data, Traefik untouched). Step B then moves services to
   native NixOS modules one at a time, each with its own test and rollback.
-- **Dry run via kexec** from running UGOS (no USB stick): see `dryrun/`.
+- **Dry run via kexec** from running UGOS (no USB stick): see `dryrun/`. The phase-4 cutover runs
+  the same way, from a RAM installer with the same safety layers: see `installer/` and its RUNBOOK.
   Disks are read-only; `btrfstune --ugacl 0` only ever runs on a dm-snapshot
   overlay. Any reboot returns to UGOS.
 - **nixpkgs: nixos-unstable** for this host (→ 26.11 once released). 26.05 would
@@ -53,7 +54,8 @@ referenced by path only.
 | NIC eth0 (used) | AQC113 10G `atlantic`, MAC `6c:1f:f7:a8:7e:40`, PCI `0000:58:00.0` (predictable name `enp88s0`). UGOS name; NixOS calls it `lan0` (`network.nix`) |
 | NIC eth1 (down) | AQC113 10G, MAC `6c:1f:f7:a8:7e:41`, PCI `0000:57:00.0`. NixOS: `lan1` |
 | SATA | 2× ASMedia ASM1164 AHCI |
-| System NVMe | `nvme-YSO128GTLCW-E3C-2_511250701135012045` (119.2 GiB, Phison PS5013-E13). UGOS lives here; the only install target |
+| System NVMe | `nvme-YSO128GTLCW-E3C-2_511250701135012045` (119.2 GiB = 250069680 sectors, Phison PS5013-E13). UGOS lives here; the only install target |
+| Boot (2026-11-02) | UEFI; BootOrder `0002` only: `Boot0002* debian` = `\EFI\debian\shimx64.efi` on the system NVMe's p1 (PARTUUID `99009e79-d999-a659-32e5-993bfb698a01`); `Boot0000 Windows Boot Manager` is a firmware VenHw entry. `/sys/firmware/efi/runtime-map` exists, so a kexec hands EFI runtime on (the installer's 00 checks it) |
 | Data NVMe | `nvme-WD_BLACK_SN850X_4000GB_25444M802582` → p2 = md2 member |
 | HDD ×4 | `ata-ST16000NE000-3UN101_{WVT0MSDS,WVT0MY7R,WVT0MSC6,WVT0NCMZ}` (IronWolf Pro 16 TB) → p2 = md1 members |
 | USB backup | `ata-WDC_WD50NMZW-59BCBS0_WD-WX42D7185X1C` (WD Game Drive, SMR, usb-storage BOT, queue depth 1) |

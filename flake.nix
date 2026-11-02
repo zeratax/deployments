@@ -84,11 +84,14 @@
         nas = mkNixos inputs.nixpkgs-nas "nas"; # UGREEN DXP8800 Plus, see hosts/nas/README.md
         # RAM-only kexec image for the read-only dry run on the real disks (hosts/nas/dryrun).
         nas-dryrun = mkNixos inputs.nixpkgs-nas "nas/dryrun";
+        # RAM-only kexec image for the phase-4 cutover (hosts/nas/installer): installs `nas`.
+        nas-installer = mkNixos inputs.nixpkgs-nas "nas/installer";
       };
 
       packages.${system} = {
         inherit (nasPkgs) ugreen-btrfs-progs;
         nas-dryrun-kexec = self.nixosConfigurations.nas-dryrun.config.system.build.dryrunTree;
+        nas-installer-kexec = self.nixosConfigurations.nas-installer.config.system.build.installerTree;
       };
 
       # ── Home-manager (re-exported from the dotfiles input) ─────────

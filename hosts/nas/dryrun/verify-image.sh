@@ -191,6 +191,8 @@ done
 echo
 note "checked here: ${checked[*]:-none}; not checked here: ${skipped[*]:-none} (step 08's log covers them on the NAS)"
 if ((fails == 0)); then
+	# The cutover installer's 05 takes this hash as --image-verified: only a passing check prints it.
+	echo "VERIFIED raw sha256 $raw"
 	echo "RESULT: PASS ($warns warnings)"
 else
 	echo "RESULT: FAIL ($fails failures, $warns warnings)"
