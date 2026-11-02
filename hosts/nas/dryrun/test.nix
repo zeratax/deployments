@@ -385,7 +385,7 @@ pkgs.testers.runNixOSTest {
         assertNoWrites
         verifyImage
       ];
-      nasDryrun = {
+      nasKexec = {
         watchdogModule = "i6300esb";
         facts = {
           DR_WATCHDOG_IDENTITY = "i6300ESB timer";

@@ -74,82 +74,13 @@ for n in 1 2; do
 	unset -n shares
 done
 
-# ---- restic: ~30 files whose size and mtime still match the latest snapshot -------------
-restic_compare() {
-	local usb='' umnt=$DR_MNT/usb usbov=drm-usb key env subdir repo snap name label
-	local cand=$DR_RUN/05-restic-candidates.txt sel=$DR_RUN/05-restic-selected.txt
-	# The physical partition with the label (by-label may point at our overlay on a re-run).
-	while read -r name label; do
-		if [[ $label == "$DR_USB_LABEL" && ($name == sd* || $name == nvme*) ]]; then usb=/dev/$name; fi
-	done < <(lsblk -rno NAME,LABEL)
-	if [[ -z $usb ]]; then
-		warn "no disk labelled $DR_USB_LABEL, skipped the restic comparison"
-		return 0
-	fi
-	[[ $(blockdev --getro "$usb") == 1 ]] || die "$usb is writable"
-	# The backup disk is mounted through a snapshot too: a read-only btrfs mount is the
-	# filesystem's promise, not something the block layer would enforce.
-	make_snapshot "$usbov" "$usb" "$DR_COW_MEMBER"
-	mkdir -p "$umnt"
-	mountpoint -q "$umnt" || run mount -t btrfs -o ro,rescue=nologreplay "/dev/mapper/$usbov" "$umnt" ||
-		die "cannot mount the $DR_USB_LABEL snapshot"
-	[[ $(findmnt -n -o SOURCE "$umnt") == "/dev/mapper/$usbov" ]] || die "$umnt is not the $usbov snapshot"
-	key=$(mnt_dir 2)/$DR_RESTIC_KEY
-	env=$(mnt_dir 2)/$DR_RESTIC_ENV
-	[[ -r $key ]] || {
-		warn "restic key $key not readable, skipped"
-		return 0
-	}
-	subdir=$(sed -n 's/^RESTIC_REPO_SUBDIR=//p' "$env" 2>/dev/null | tr -d "\"'" | head -1 || true)
-	repo=$umnt/${subdir:-$DR_RESTIC_SUBDIR}
-	export RESTIC_REPOSITORY=$repo RESTIC_PASSWORD_FILE=$key RESTIC_CACHE_DIR=/var/cache/dryrun-restic
-	snap=$(restic --no-lock snapshots --latest 1 --json | jq -r 'max_by(.time) | .id')
-	[[ -n $snap && $snap != null ]] || die "no restic snapshot found in $repo"
-	info "latest snapshot $snap ($(restic --no-lock snapshots --json | jq -r --arg s "$snap" '.[] | select(.id == $s) | .time'))"
-
-	# Regular files with glob-safe names (restore --include takes patterns), 1 KiB .. 64 MiB.
-	restic --no-lock ls --json --recursive "$snap" "${DR_RESTIC_PATHS[@]}" |
-		jq -r 'select((.message_type // .struct_type) == "node" and .type == "file" and .size >= 1024 and .size <= 67108864)
-		  | select(.path | test("^[A-Za-z0-9._/@+=, -]+$")) | [.path, .size, .mtime] | @tsv' |
-		shuf -n 2000 >"$cand"
-	: >"$sel"
-	local path size mtime local_path skipped=0
-	while IFS=$'\t' read -r path size mtime; do
-		case $path in
-		/volume1/*) local_path=$(mnt_dir 1)/${path#/volume1/} ;;
-		/volume2/*) local_path=$(mnt_dir 2)/${path#/volume2/} ;;
-		*) continue ;;
-		esac
-		if [[ -f $local_path && $(stat -c %s "$local_path") == "$size" &&
-			$(stat -c %Y "$local_path") == "$(date -d "$mtime" +%s)" ]]; then
-			printf '%s\t%s\n' "$path" "$local_path" >>"$sel"
-		else
-			skipped=$((skipped + 1))
-		fi
-		(($(wc -l <"$sel") >= DR_RESTIC_SAMPLES)) && break
-	done <"$cand"
-	info "picked $(wc -l <"$sel") files ($skipped candidates changed since the snapshot)"
-	(($(wc -l <"$sel") >= DR_RESTIC_SAMPLES)) || warn "fewer than $DR_RESTIC_SAMPLES unchanged files to compare"
-	(($(wc -l <"$sel") > 0)) || return 0
-
-	local target=$DR_RUN/restore
-	rm -rf "$target"
-	cut -f1 "$sel" >"$DR_RUN/05-restic-include.txt"
-	run restic --no-lock restore "$snap" --target "$target" --include-file "$DR_RUN/05-restic-include.txt" ||
-		die "restic restore failed"
-	local ok=0 bad=0
-	while IFS=$'\t' read -r path local_path; do
-		if [[ $(sha256sum <"$target$path" | cut -d' ' -f1) == $(sha256sum <"$local_path" | cut -d' ' -f1) ]]; then
-			ok=$((ok + 1))
-		else
-			bad=$((bad + 1))
-			fail "content differs from restic: $path"
-		fi
-	done <"$sel"
-	((bad == 0)) && pass "all $ok sampled files match the restic snapshot byte for byte"
-	rm -rf "$target"
-}
-if [[ $skip_restic == 1 ]]; then info "restic comparison skipped (--skip-restic)"; else restic_compare; fi
+# ---- restic: ~30 files whose size and mtime still match the latest snapshot (lib.sh) -----
+# The backup disk stays mounted (through its snapshot) until 09.
+if [[ $skip_restic == 1 ]]; then
+	info "restic comparison skipped (--skip-restic)"
+else
+	restic_compare "$(mnt_dir 1)" "$(mnt_dir 2)" keep
+fi
 
 # ---- the share-root fix, on pool1's COW (read-write mount of the overlay only) ----------
 IFS=: read -r juid jgid jgroups <<<"$DR_JONAA"

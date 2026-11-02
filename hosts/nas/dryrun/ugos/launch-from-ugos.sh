@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# launch-from-ugos.sh: boot the NAS dry-run image from running UGOS via kexec.
+# launch-from-ugos.sh: boot a NAS kexec image (the dry run, or the installer as
+# launch-installer-from-ugos.sh) from running UGOS via kexec. This copy is the @title@ one.
 #
-# Runs ON UGOS as root and needs no nix: besides UGOS's own systemctl/busctl/mdadm/btrfs and
-# coreutils it only uses files from its own directory (bzImage, initrd, cmdline, a static
-# kexec). Agents get root on UGOS only through docker:
+# Runs ON UGOS as root and needs no nix: besides UGOS's own systemctl/busctl/mdadm/btrfs,
+# ssh-keygen and coreutils it only uses files from its own directory (bzImage, initrd, cmdline,
+# a static kexec, a static cpio). Agents get root on UGOS only through docker:
 #   docker run --rm -it --privileged --pid=host -v /:/host debian:12 \
-#     chroot /host /volume2/tmp/nixos-migration/dryrun/launch-from-ugos.sh --check
+#     chroot /host /volume2/tmp/nixos-migration/<tree>/<this script> --check
+# (the installer's copy also runs on the installed NixOS, as root, for a rollback).
 #
 # It refuses while a restic job runs, between 03:00 and 05:30, unless md1 and md2 are complete
 # and idle, and while a btrfs balance or scrub runs on a pool. It checks that this is the right
@@ -13,20 +15,30 @@
 # `kexec -l` and runs `systemctl kexec`: a clean UGOS shutdown (containers stop, pools
 # unmount, md stops), then the jump into the image.
 #
+# The installer's copy also hands the NAS's identity to the image, never through the nix
+# store: the SSH host keys (/etc/ssh/ssh_host_{ed25519,ecdsa,rsa}_key{,.pub}; each private key
+# must match its .pub and the .pub the expected NAS key) and /etc/samba/smbpasswd go into a
+# cpio built in a fresh tmpfs directory under /dev/shm (mode 0700, files 0600), placed in
+# front of the image's initrd for `kexec -l`, and deleted right after the load: the kernel
+# keeps its own copy, and the image moves the files to /run/installer/secrets in its initrd.
+#
 # The hardware watchdog is NOT armed across the jump. KExecWatchdogUSec (set here, runtime
 # only) covers UGOS's own shutdown, but UGOS's it87_wdt stops the timer at the kexec itself
 # (watchdog_stop_on_reboot). The image arms it again from its initrd, seconds after its kernel
 # starts. A hang in between needs a human at the power button (RUNBOOK).
 #
-# Usage: launch-from-ugos.sh [--check] [--yes] [--alive SPAN] [--cap SPAN] [--kexec-watchdog SPAN|off]
+# Usage: <this script> [--check] [--yes] [--alive SPAN] [--cap SPAN] [--kexec-watchdog SPAN|off]
 #   --check           run every check and a kexec load/unload, then stop (changes nothing)
 #   --yes             do not ask for confirmation
-#   --alive SPAN      dead-man: reboot unless /run/dryrun-alive exists SPAN after boot (default @aliveDefault@)
-#   --cap SPAN        dead-man: hard cap after boot unless /run/dryrun-extend is fresh (default @capDefault@)
+#   --alive SPAN      dead-man: reboot unless /run/@name@-alive exists SPAN after boot (default @aliveDefault@)
+#   --cap SPAN        dead-man: hard cap after boot unless /run/@name@-extend is fresh (default @capDefault@)
 #   --kexec-watchdog  KExecWatchdogUSec for UGOS's shutdown (default @kexecWatchdog@; "off" = leave it)
 set -euo pipefail
 
 dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+name='@name@'
+title='@title@'
+secrets='@secrets@'
 product='@productName@'
 mac='@nicMac@'
 check_only=0 yes=0 kexec_wd='@kexecWatchdog@'
@@ -53,7 +65,7 @@ while (($#)); do
 	--alive | --cap)
 		span_ok "${2:-}" || die "$1 needs a span like 30min or 6h"
 		if [[ $1 == --alive ]]; then alive=$2; else cap=$2; fi
-		extra+=("dryrun.${1#--}=$2")
+		extra+=("$name.${1#--}=$2")
 		shift
 		;;
 	--kexec-watchdog)
@@ -71,6 +83,11 @@ cd "$dir"
 echo "== checking the tree in $dir"
 sha256sum --quiet -c SHA256SUMS || die "tree is incomplete or corrupt (SHA256SUMS mismatch): copy it again"
 [[ -x ./kexec ]] || die "./kexec is not executable"
+if [[ $secrets == 1 ]]; then
+	[[ -x ./cpio ]] || die "./cpio is not executable"
+	# "<type> <base64>" per line: the NAS host keys the image was built for.
+	[[ -s ./hostkeys.expected ]] || die "./hostkeys.expected is missing"
+fi
 
 echo "== checking that this is the NAS"
 [[ $(cat /sys/class/dmi/id/product_name 2>/dev/null) == "$product" ]] ||
@@ -133,10 +150,57 @@ for v in /volume1 /volume2; do
 	echo " $v: no balance, no scrub"
 done
 
+# The NAS's identity for the installer. Never a copy on disk: everything is built in a fresh
+# tmpfs directory that only root can enter, and deleted once the kernel has its copy.
+stage=''
+drop_stage() {
+	if [[ -n $stage && -d $stage ]]; then rm -rf -- "${stage:?}"; fi
+	stage=''
+}
+initrd=./initrd
+if [[ $secrets == 1 ]]; then
+	echo "== packing the host keys and smbpasswd for the image (RAM only)"
+	command -v ssh-keygen >/dev/null || die "ssh-keygen not found: cannot check the host keys"
+	stage=$(umask 077 && mktemp -d /dev/shm/nas-installer-secrets.XXXXXX) || die "cannot create a directory in /dev/shm"
+	trap drop_stage EXIT
+	[[ $(stat -f -c %T "$stage") == tmpfs ]] || die "$stage is not on a tmpfs"
+	[[ $(stat -c %a "$stage") == 700 ]] || die "$stage is not mode 0700"
+	root=$stage/root/nas-cutover-secrets
+	install -d -m 0700 "$root" "$root/etc" "$root/etc/ssh" "$root/etc/samba"
+	for type in ed25519 ecdsa rsa; do
+		key=/etc/ssh/ssh_host_${type}_key
+		[[ -f $key && -s $key && -f $key.pub ]] || die "host key $key (or its .pub) is missing"
+		pub=$(awk '{print $1, $2}' "$key.pub")
+		[[ $(ssh-keygen -y -f "$key" 2>/dev/null | awk '{print $1, $2}') == "$pub" ]] ||
+			die "$key does not match $key.pub"
+		if ! grep -qxF "$pub" "$dir/hostkeys.expected"; then
+			die "$key.pub is not the NAS host key the image was built for (known_hosts and the sops recipient depend on it)"
+		fi
+		install -m 0600 "$key" "$root/etc/ssh/"
+		install -m 0644 "$key.pub" "$root/etc/ssh/"
+		echo " $type: $(ssh-keygen -l -f "$key.pub" | awk '{print $2}')"
+	done
+	if [[ -f /etc/samba/smbpasswd ]]; then
+		install -m 0600 /etc/samba/smbpasswd "$root/etc/samba/smbpasswd"
+		echo " /etc/samba/smbpasswd: $(grep -c '^[^#]' /etc/samba/smbpasswd || true) accounts"
+	else
+		echo " WARNING: no /etc/samba/smbpasswd here (fine on NixOS): the first boot imports no SMB passwords" >&2
+	fi
+	# The uncompressed cpio goes first (like early microcode); the kernel unpacks every archive
+	# of the concatenation into the initramfs. GNU cpio pads it to 512 bytes, so the compressed
+	# initrd behind it starts aligned.
+	(cd "$stage/root" && find nas-cutover-secrets | LC_ALL=C sort |
+		"$dir/cpio" --quiet -o -H newc -R 0:0) >"$stage/secrets.cpio" || die "cpio failed"
+	cat "$stage/secrets.cpio" "$dir/initrd" >"$stage/initrd" || die "cannot assemble the initrd in $stage"
+	rm -rf -- "${stage:?}/root" "${stage:?}/secrets.cpio"
+	initrd=$stage/initrd
+	echo " initrd with the secrets in front: $initrd ($(stat -c %s "$initrd") bytes, deleted right after the load)"
+fi
+
 echo "== checking kexec support"
 [[ -e /sys/kernel/kexec_loaded ]] || die "kernel has no kexec support"
 [[ $(cat /proc/sys/kernel/kexec_load_disabled 2>/dev/null || echo 0) == 0 ]] || die "kexec_load_disabled is set"
-need=$((($(stat -L -c %s initrd) + $(stat -L -c %s bzImage)) * 2 / 1024))
+need=$((($(stat -L -c %s "$initrd") + $(stat -L -c %s bzImage)) * 2 / 1024))
 avail=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
 ((avail > need)) || die "MemAvailable ${avail} kB is too low to stage the image (want > ${need} kB)"
 
@@ -155,24 +219,32 @@ echo " KExecWatchdogUSec: busctl t $kwd_before (writable), systemctl $shown"
 cmdline="$(cat cmdline)${extra[*]:+ ${extra[*]}}"
 wd_desc="UGOS's shutdown is watched for $kexec_wd (KExecWatchdogUSec); then UGOS's it87_wdt stops the timer"
 [[ $kexec_wd == off ]] && wd_desc="KExecWatchdogUSec stays at UGOS's value; UGOS's it87_wdt stops the timer"
-cat <<EOF
+if [[ $secrets == 1 ]]; then
+	identity="with the NAS's own SSH host keys (known_hosts stays valid) and the smbpasswd,"
+	disks="every disk read-only until a step makes a named device writable"
+else
+	identity="with fresh SSH host keys,"
+	disks="every disk read-only"
+fi
+cat <<EOP
 
-== plan
+== plan ($title)
  1. systemctl kexec: UGOS shuts down cleanly (containers stop, pools unmount, md arrays stop).
     $wd_desc at the kexec itself.
- 2. the dry-run kernel boots straight from RAM (no firmware, no disk writes). Its initrd arms
+ 2. the $title kernel boots straight from RAM (no firmware, no disk writes). Its initrd arms
     the hardware watchdog again (10 min) within seconds. A hang before that, from UGOS's last
     shutdown steps to the image's early boot, needs someone at the power button.
- 3. the image comes up as nas-dryrun on 192.168.178.161 (static) with sshd for root over IPv4
-    from the LAN (CA certificate with principal jonaa, or surface's key); every disk read-only
- 4. ssh in and   touch /run/dryrun-alive   or it reboots into UGOS
-    $alive after boot; hard cap $cap after boot, unless /run/dryrun-extend was touched < 2 h ago
- 5. any reboot (systemctl reboot, dead-man, thermal guard, watchdog, panic) returns to UGOS;
-    so does a short press of the power button IF step 06 finds a "Power Button" input (else:
-    long press = hard off, then press once); a power-off stays off until someone presses it
- kernel  $(stat -L -c %s bzImage) bytes, initrd $(stat -L -c %s initrd) bytes
+ 3. the image comes up as nas-$name on 192.168.178.161 (static) $identity
+    sshd for root over IPv4 from the LAN (CA certificate with principal jonaa, or surface's
+    key); $disks
+ 4. ssh in and   touch /run/$name-alive   or it reboots into UGOS
+    $alive after boot; hard cap $cap after boot, unless /run/$name-extend was touched < 2 h ago
+ 5. a reboot (systemctl reboot, dead-man, thermal guard, watchdog, panic) returns to UGOS while
+    the pools are untouched; so does a short press of the power button IF the image sees a
+    "Power Button" input (else: long press = hard off, then press once); a power-off stays off
+ kernel  $(stat -L -c %s bzImage) bytes, initrd $(stat -L -c %s "$initrd") bytes
  cmdline $cmdline
-EOF
+EOP
 
 state=$dir/pre-kexec-$(date +%Y%m%d-%H%M%S).txt
 {
@@ -186,23 +258,35 @@ state=$dir/pre-kexec-$(date +%Y%m%d-%H%M%S).txt
 	docker ps -a --format '{{.Names}}\t{{.Status}}' 2>/dev/null || true
 	systemctl show -p KExecWatchdogUSec -p RuntimeWatchdogUSec -p RebootWatchdogUSec 2>/dev/null || true
 } >"$state" 2>&1 || true
+# The containers' before-picture for the first boot on NixOS (CUTOVER-NOTES-services.md).
+{
+	echo "## docker ps -a (name, status, image)"
+	docker ps -a --format '{{.Names}}\t{{.Status}}\t{{.Image}}' 2>/dev/null | sort || true
+	echo "## docker volume ls"
+	docker volume ls -q 2>/dev/null | sort || true
+	echo "## docker network ls"
+	docker network ls --format '{{.Name}}\t{{.Driver}}' 2>/dev/null | sort || true
+} >"${state%.txt}-docker.txt" 2>&1 || true
 echo " UGOS state recorded in $state (ugos-post-check.sh compares against it)"
 
 set_kexec_wd() {
 	busctl set-property "${mgr[@]}" KExecWatchdogUSec t "$1"
 }
 kwd_set=0
-# Whatever ends this script before the jump: no kexec image stays loaded, and UGOS's
-# KExecWatchdogUSec goes back to what it was.
+# Whatever ends this script before the jump: no kexec image stays loaded, UGOS's
+# KExecWatchdogUSec goes back to what it was, and the secrets in /dev/shm are gone.
 cleanup() {
 	if ((kwd_set)); then set_kexec_wd "$kwd_before" || true; fi
 	if [[ $(cat /sys/kernel/kexec_loaded 2>/dev/null) == 1 ]]; then "$dir/kexec" -u || true; fi
+	drop_stage
 }
 
 echo "== loading the image"
 if [[ $(cat /sys/kernel/kexec_loaded) == 1 ]]; then ./kexec -u || true; fi
-./kexec -a -l ./bzImage --initrd=./initrd --command-line="$cmdline" || die "kexec -l failed"
 trap cleanup EXIT
+./kexec -a -l ./bzImage --initrd="$initrd" --command-line="$cmdline" || die "kexec -l failed"
+# The kernel holds its own copy of the initrd now.
+drop_stage
 [[ $(cat /sys/kernel/kexec_loaded) == 1 ]] || die "kexec reported success but nothing is loaded"
 echo " loaded"
 if ((check_only)); then
@@ -213,7 +297,7 @@ if ((check_only)); then
 fi
 
 if ((!yes)); then
-	read -r -p "Type 'kexec' to shut UGOS down and boot the dry-run image: " answer
+	read -r -p "Type 'kexec' to shut UGOS down and boot the $title image: " answer
 	[[ $answer == kexec ]] || die "not confirmed (image unloaded)"
 fi
 

@@ -46,6 +46,7 @@ rec {
     model = "YSO128GTLCW-E3C-2";
     serial = "511250701135012045";
   };
+  systemNvmeBytes = 128035676160; # 250069680 sectors (sysfs, 2026-11-02)
   usbDisk = {
     model = "WDC WD50NMZW-59BCBS0";
     serial = "WD-WX42D7185X1C";
@@ -125,6 +126,16 @@ rec {
 
   # Jona's age key (public half): the system-disk image of step 08 is encrypted to it.
   ageRecipient = "age18uvwwzlnhlts8rc2q3p57da3sh8fjpg3ur7ltjn8wtxem0mu5f5sjtwxdc";
+
+  # The NAS's SSH host keys (public halves, UGOS /etc/ssh/*.pub, unchanged since 2025-12-01).
+  # The installer carries the private halves over; the launcher refuses other keys.
+  hostKeys = [
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEHDhFRDYozZg76ZA1QZ6TUZXCtQnqkO+6Rt7PBhV4Hi"
+    "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBAUDyHlVXMfHH1Zpul4+CvxbVubDQNbmwhdXdz1MhKB1pPMq3gLTkkCnh4CJGfBRdLysE2jgtB4ipenFWS5VwvM="
+    "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDwuK6Xh/4dbqAJVNL5oTU6rN92SXitT4PLLXpoPmKRINtAUQbu6Z63AfqcgJNJmHPaE5+BCn0Ia1PLsFu2kGhyYgpB9eP+ZFKDWaBxmnngdPyP8cmnYgfcLnnKDVgr4kid85MyyRJNKpoosNKzjxZLIqQF7k3WQdkqaelP4n6sKbU9ujSPXNb3472hLEwLGaEkbM415VeNKRp3j+iWVv0io2rekxVDU9idD+E+DpaN/DVqcD/F8Le1Ts7H535oOQUpYk5xnfvNds289Ul4SYL+Inu3bYwemWRz0bAiEAYgzU655jMC/8nJHEYPLp9OSwpJ8Ekb66yP85ZFzyUeU1VcDw+VLzCnSBhZDy5W6RLow1bncNLCIjPp8BKs/PepYwOqTu4Jl3geb1PgkHr2EIXLGXqM3Pq7QM1ivTojyV52u1sOf0+u6Phe+hf/HIc12wi0BOwCKuhRIhVP+ewSe2SL7xVRLwX6xkaWiaXdSgz5r1rrSoXYAt3vzGumqfPBUqM="
+  ];
+  # ssh-to-age of the ed25519 one: the NAS recipient in ../.sops.yaml (checked at build time).
+  nasAgeRecipient = "age1ckreyt42lelfvsl6vjt7ey4tcfef5yce96wc3nauufqp0w86cphq08kdk7";
 
   # uid:gid:supplementary groups, as on UGOS (README "Users and groups").
   jonaa = "1000:10:10,100,121,133,1000";

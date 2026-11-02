@@ -18,42 +18,6 @@ product=$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)
 [[ $product == "$DR_PRODUCT" ]] && pass "DMI product '$product'" || warn "DMI product is '$product', expected '$DR_PRODUCT'"
 
 # --- the kernel really refuses writes: udev rule + EPERM, on a throwaway RAM disk ----------
-selftest_ro() {
-	local d dev='' out
-	if ! modprobe scsi_debug dev_size_mb=16 num_parts=2 2>/dev/null; then
-		warn "scsi_debug unavailable, skipped the write self-test"
-		return 0
-	fi
-	udevadm settle
-	for d in /sys/block/sd*; do
-		if [[ $(cat "$d/device/model" 2>/dev/null) == scsi_debug* ]]; then dev=${d##*/}; fi
-	done
-	if [[ -z $dev ]]; then
-		fail "scsi_debug loaded but no disk appeared"
-	else
-		for d in "$dev" "${dev}1"; do
-			[[ $(blockdev --getro "/dev/$d") == 1 ]] && pass "udev rule made the new /dev/$d read-only" ||
-				fail "new /dev/$d was NOT made read-only by the udev rule"
-		done
-		if out=$(dd if=/dev/zero of="/dev/${dev}1" bs=4096 count=1 oflag=direct conv=notrunc 2>&1); then
-			fail "write to read-only /dev/${dev}1 succeeded"
-		elif grep -q 'Operation not permitted' <<<"$out"; then
-			pass "kernel refuses writes to a read-only partition (EPERM)"
-		else
-			fail "write to /dev/${dev}1 failed, but not with EPERM: $out"
-		fi
-	fi
-	# udev re-probes the disk after the write attempt; let it finish, detach the disk, unload.
-	udevadm settle
-	if [[ -n $dev && -e /sys/block/$dev/device/delete ]]; then echo 1 >"/sys/block/$dev/device/delete"; fi
-	udevadm settle
-	for _ in 1 2 3 4 5; do
-		modprobe -r scsi_debug 2>/dev/null && break
-		sleep 1
-	done
-	if lsmod | grep '^scsi_debug ' >/dev/null; then warn "could not unload scsi_debug (harmless: a 16 MiB RAM disk)"; fi
-	udevadm settle
-}
 selftest_ro
 
 # --- nothing has been written, assembled or activated ---------------------------------------
@@ -109,42 +73,7 @@ while read -r d; do
 done < <(phys_disks)
 
 # --- thermal guard and watchdog -------------------------------------------------------------
-systemctl is-active --quiet dryrun-thermal-guard.service && pass "thermal guard running" ||
-	fail "thermal guard is not running"
-if [[ -r $DR_THERMAL_STATE ]]; then
-	sed 's/^/      /' "$DR_THERMAL_STATE" >&2
-	age=$(($(date +%s) - $(stat -c %Y "$DR_THERMAL_STATE")))
-	((age < 3 * DR_THERMAL_INTERVAL + 10)) && pass "thermal guard sampled ${age}s ago" ||
-		fail "thermal guard state is ${age}s old"
-	for id in "${DR_MD1_MEMBERS[@]}"; do
-		disk=${id%-part*} # the guard keys disks by their by-id name
-		grep -q "^hdd $disk " "$DR_THERMAL_STATE" && pass "thermal guard reads $disk" ||
-			fail "thermal guard has no temperature for $disk, it would not notice it overheating"
-	done
-else
-	fail "no thermal guard state yet ($DR_THERMAL_STATE)"
-fi
-
-wd=/sys/class/watchdog/watchdog0
-if [[ -e $wd ]]; then
-	ident=$(cat "$wd/identity")
-	[[ $ident == "$DR_WATCHDOG_IDENTITY" ]] && pass "watchdog0 is '$ident'" ||
-		fail "watchdog0 is '$ident', expected '$DR_WATCHDOG_IDENTITY'"
-	[[ $(cat "$wd/state") == active ]] && pass "watchdog0 active, timeout $(cat "$wd/timeout")s" ||
-		fail "watchdog0 is not active"
-	last=$(systemctl show -p WatchdogLastPingTimestampMonotonic --value)
-	now=$(($(cut -d' ' -f1 /proc/uptime | tr -d .) * 10000))
-	info "systemd: WatchdogDevice=$(systemctl show -p WatchdogDevice --value)" \
-		"RuntimeWatchdogUSec=$(systemctl show -p RuntimeWatchdogUSec --value)"
-	if [[ $last =~ ^[0-9]+$ ]] && ((last > 0 && now - last < 15 * 60 * 1000000)); then
-		pass "systemd pinged the watchdog $(((now - last) / 1000000))s ago"
-	else
-		fail "systemd has not pinged the watchdog recently (last=$last)"
-	fi
-else
-	fail "no /dev/watchdog0: a hang would not reset the box"
-fi
-lsmod | grep '^iTCO_wdt ' >/dev/null && fail "iTCO_wdt is loaded (should be blacklisted)" || pass "iTCO_wdt not loaded"
+check_thermal_watchdog
 
 # --- dead-man switches ----------------------------------------------------------------------
 systemctl list-timers --all --no-pager 'dryrun-*' 2>&1 | sed 's/^/      /' >&2
