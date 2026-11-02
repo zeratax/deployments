@@ -115,7 +115,7 @@ only, not on the pools). Homes: `/home/jonaa` (0700), `/home/ingo` (`ingo:admin
 
 ## Network
 
-- eth0 (UGOS; `lan0` on NixOS, static) DHCP from the Fritz!Box (lease `192.168.178.161`, **not** reserved yet), gw/DNS
+- eth0 (UGOS; `lan0` on NixOS, static) DHCP from the Fritz!Box (lease `192.168.178.161`, reserved for the MAC in the Fritz!Box: confirmed 2026-11-02), gw/DNS
   `192.168.178.1`. IPv6 SLAAC on the Telekom prefix; the Fritz!Box pinhole expects the
   interface-ID **`::155`** (the UGOS `ip token` hook has lapsed: today the token is `::`).
 - hostname `NAS`; Samba netbios `NAS` / alias `nas`; mDNS `nas.local` is used (media-encoder).
