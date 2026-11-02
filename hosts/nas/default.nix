@@ -22,6 +22,7 @@
     ./docker.nix
     ./backup
     ./user-services.nix
+    ./cutover.nix # ownership list, first-boot units and helper (installer RUNBOOK)
   ];
 
   nixpkgs.overlays = [ (import ../../pkgs/overlay.nix) ];
