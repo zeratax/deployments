@@ -68,11 +68,10 @@ in
   config = lib.mkIf cfg.enable {
     boot.extraModulePackages = [ config.boot.kernelPackages.it87 ];
     boot.kernelModules = [ "it87" ];
-    # Boards like this usually have ACPI reserve the chip's I/O range (0xa30, from the
-    # it87.2608 platform device), and the driver then refuses to bind without this.
-    boot.extraModprobeConfig = ''
-      options it87 ignore_resource_conflict=1
-    '';
+    # No `ignore_resource_conflict=1`: the dry run on the real box (2026-11-02) loaded this
+    # driver without options and read fan2/3/4 fine, and that option is the one the driver's
+    # README warns can race ACPI into an unexpected reset. Add it back only if the chip stops
+    # binding (no hwmon under /sys/devices/platform/it87.*).
 
     systemd.services.nas-fans = {
       description = "NAS fan control (it87 PWM, UGOS curves, fail-safe 255)";
