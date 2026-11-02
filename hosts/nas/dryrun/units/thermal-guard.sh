@@ -4,7 +4,11 @@
 # seconds read every HDD (drivetemp hwmon, else smartctl), NVMe and the CPU package; if any
 # HDD >= DR_HDD_MAX, NVMe >= DR_NVME_MAX or CPU >= DR_CPU_MAX °C in DR_THERMAL_SAMPLES
 # consecutive samples, log it and reboot: UGOS takes the fans back.
-# Writes the latest sample to DR_THERMAL_STATE ("<class> <device> <milli-°C>" per line).
+# A sensor that goes silent is just as bad (an overheating disk can drop off the bus): every
+# sensor ever seen is remembered (DR_THERMAL_SENSORS, kept across restarts of this unit); one
+# that is missing gets a wall message at once and a reboot after DR_THERMAL_MISSING_SAMPLES
+# consecutive misses. A disk in standby (smartctl) counts as present: it is not heating.
+# Writes the latest sample to DR_THERMAL_STATE ("<class> <device> <milli-°C>|standby").
 set -euo pipefail
 shopt -s nullglob
 : "${DR_FACTS:=/etc/dryrun/facts.env}"
@@ -12,7 +16,7 @@ shopt -s nullglob
 . "$DR_FACTS"
 
 sample() {
-	local h name dev b lbl t seen=" " d
+	local h name dev b lbl t seen=" " d out rc
 	for h in "$DR_HWMON_ROOT"/hwmon*; do
 		name=$(cat "$h/name" 2>/dev/null) || continue
 		case $name in
@@ -40,23 +44,43 @@ sample() {
 		esac
 	done
 	# Rotating disks drivetemp does not cover (USB bridges): ask SMART, without spinning them up.
+	# "-n standby,3": exit 3 means the disk sleeps (smartctl(8) suggests 3 as the unique status).
 	for d in /sys/block/sd*; do
 		dev=${d##*/}
 		[[ $(cat "$d/queue/rotational" 2>/dev/null) == 1 && $seen != *" $dev "* ]] || continue
 		[[ $(cat "$d/device/model" 2>/dev/null) == scsi_debug* ]] && continue
-		t=$(smartctl -n standby -A -j "/dev/$dev" 2>/dev/null | jq -r '.temperature.current // empty' 2>/dev/null || true)
+		out=$(smartctl -n standby,3 -A -j "/dev/$dev" 2>/dev/null) && rc=0 || rc=$?
+		if ((rc == 3)); then
+			printf 'hdd %s standby\n' "$dev"
+			continue
+		fi
+		t=$(jq -r '.temperature.current // empty' <<<"$out" 2>/dev/null || true)
 		[[ $t =~ ^[0-9]+$ ]] && printf 'hdd %s %s\n' "$dev" $((t * 1000))
 	done
 	return 0
 }
 
+declare -A known=() misses=() now=()
+if [[ -r $DR_THERMAL_SENSORS ]]; then
+	while read -r key; do [[ -n $key ]] && known[$key]=1; done <"$DR_THERMAL_SENSORS"
+	echo "thermal guard: (re)started, expecting ${#known[@]} sensors seen before: $(tr '\n' ',' <"$DR_THERMAL_SENSORS")"
+fi
+
 streak=0 n=0 last_count=-1
 while true; do
 	readings=$(sample)
-	hot=()
+	hot=() gone=() now=()
 	count=0
 	while read -r cls dev t; do
-		[[ $t =~ ^-?[0-9]+$ ]] || continue
+		[[ -n ${cls:-} ]] || continue
+		key="$cls $dev"
+		now[$key]=1
+		if [[ -z ${known[$key]:-} ]]; then
+			known[$key]=1
+			printf '%s\n' "$key" >>"$DR_THERMAL_SENSORS"
+			((n == 0)) || echo "thermal guard: new sensor $key"
+		fi
+		[[ $t =~ ^-?[0-9]+$ ]] || continue # standby
 		count=$((count + 1))
 		case $cls in
 		hdd) max=$DR_HDD_MAX ;;
@@ -68,13 +92,30 @@ while true; do
 	done <<<"$readings"
 	if ((${#hot[@]} > 0)); then streak=$((streak + 1)); else streak=0; fi
 
+	for key in "${!known[@]}"; do
+		if [[ -n ${now[$key]:-} ]]; then
+			if ((${misses[$key]:-0} > 0)); then echo "thermal guard: sensor $key is back after ${misses[$key]} missed samples"; fi
+			misses[$key]=0
+			continue
+		fi
+		misses[$key]=$((${misses[$key]:-0} + 1))
+		if ((${misses[$key]} == 1)); then
+			echo "thermal guard: sensor $key MISSING; reboot after $DR_THERMAL_MISSING_SAMPLES samples without it"
+			wall "dry run: thermal guard lost sensor $key; rebooting into UGOS unless it is back within $DR_THERMAL_MISSING_SAMPLES samples" 2>/dev/null || true
+		fi
+		if ((${misses[$key]} >= DR_THERMAL_MISSING_SAMPLES)); then gone+=("$key"); fi
+	done
+
 	{
 		echo "# $(date '+%F %T') streak=$streak/$DR_THERMAL_SAMPLES limits hdd=${DR_HDD_MAX} nvme=${DR_NVME_MAX} cpu=${DR_CPU_MAX} °C"
+		for key in "${!misses[@]}"; do
+			if ((${misses[$key]} > 0)); then echo "# MISSING $key for ${misses[$key]}/$DR_THERMAL_MISSING_SAMPLES samples"; fi
+		done
 		[[ -n $readings ]] && printf '%s\n' "$readings"
 	} >"$DR_THERMAL_STATE.tmp"
 	mv "$DR_THERMAL_STATE.tmp" "$DR_THERMAL_STATE"
 
-	summary=$(awk '{ printf "%s:%s=%d ", $1, $2, $3 / 1000 }' <<<"$readings")
+	summary=$(awk '{ printf "%s:%s=%s ", $1, $2, ($3 ~ /^-?[0-9]+$/ ? int($3 / 1000) : $3) }' <<<"$readings")
 	if ((${#hot[@]} > 0)); then
 		echo "thermal guard: HOT (sample $streak of $DR_THERMAL_SAMPLES): ${hot[*]}"
 	elif ((count != last_count || n % DR_THERMAL_LOG_EVERY == 0)); then
@@ -83,9 +124,15 @@ while true; do
 	last_count=$count
 	n=$((n + 1))
 
+	why=
 	if ((streak >= DR_THERMAL_SAMPLES)); then
-		echo "thermal guard: over the limit in $streak consecutive samples (${hot[*]}), rebooting into UGOS"
-		wall "dry run: thermal guard tripped (${hot[*]}), rebooting into UGOS" 2>/dev/null || true
+		why="over the limit in $streak consecutive samples (${hot[*]})"
+	elif ((${#gone[@]} > 0)); then
+		why="sensor missing for $DR_THERMAL_MISSING_SAMPLES consecutive samples (${gone[*]})"
+	fi
+	if [[ -n $why ]]; then
+		echo "thermal guard: $why, rebooting into UGOS"
+		wall "dry run: thermal guard tripped: $why; rebooting into UGOS" 2>/dev/null || true
 		systemctl --no-block reboot
 		sleep infinity
 	fi

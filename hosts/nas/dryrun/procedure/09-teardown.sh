@@ -3,15 +3,23 @@
 # 09 teardown: stop docker and the pool1 check, unmount everything, remove the pool overlays
 # and their RAM COW, re-hash the origin regions recorded by 03 and the PV areas recorded by
 # 01, deactivate the LVs, stop md, remove the member overlays, compare every member's md
-# superblock with what UGOS left behind, and confirm no write ever reached a physical disk.
-# Then: systemctl reboot.
+# metadata (raw bytes before the data area, --examine, --examine-bitmap) with what 01 read
+# before assembling, and confirm no write ever reached a physical disk. Then: systemctl reboot.
 # (pass/warn/fail always return 0, so `cond && pass || fail` is a safe if/else: SC2015 off.)
 # shellcheck source=lib.sh
 . "${BASH_SOURCE[0]%/*}/lib.sh"
 dr_init 09-teardown
 dr_guard
 
-for u in dryrun-dockerd dryrun-check-pool1 dryrun-inventory; do
+# Whatever stops this step early (a busy mount, say), the write counters still get printed.
+counters_done=0
+dr_finally() {
+	((counters_done)) && return 0
+	show_write_counters
+	assert_no_writes
+}
+
+for u in dryrun-dockerd dryrun-docker-watch dryrun-check-pool1 dryrun-check-pool2 dryrun-inventory; do
 	if systemctl is-active --quiet "$u"; then run systemctl stop "$u" || fail "could not stop $u"; fi
 done
 [[ -e /run/netns/dryrun-docker ]] && run ip netns delete dryrun-docker
@@ -28,6 +36,10 @@ for n in 1 2; do
 	dm_exists "$(ov_name "$n")" || pass "overlay $(ov_name "$n") removed"
 done
 remove_snapshot drm-usb # the backup disk's snapshot from step 05
+# Step 08 removes its per-partition fsck snapshots itself, unless it was interrupted.
+while read -r name _; do
+	if [[ $name == drm-sys-* ]]; then remove_snapshot "$name"; fi
+done < <(dmsetup ls 2>/dev/null || true)
 
 # The origins must read exactly as before the overlays existed.
 for n in 1 2; do
@@ -86,19 +98,32 @@ if mountpoint -q "$DR_COW_DIR"; then run umount "$DR_COW_DIR"; fi
 left=$(dmsetup info -c --noheadings -o name 2>/dev/null | grep -v '^No devices found' || true)
 [[ -z $left ]] && pass "no device-mapper devices left" || fail "device-mapper devices left: $left"
 
-# Every member's superblock must be byte-identical to what 01 read before assembling.
-for rec in "$DR_RUN"/01-examine-*.txt; do
-	id=${rec#"$DR_RUN"/01-examine-}
-	id=${id%.txt}
-	if diff -u "$rec" <(mdadm --examine "$(byid "$id")") >"$DR_RUN/09-examine-$id.diff"; then
-		pass "md superblock of $id unchanged (events $(sed -n 's/^ *Events : //p' "$rec"))"
-	else
-		fail "md superblock of $id CHANGED (see $DR_RUN/09-examine-$id.diff)"
+# Every member's md metadata must be byte-identical to what 01 read before assembling: the raw
+# bytes up to the data offset (O_DIRECT, page cache dropped first), and what mdadm decodes.
+for id in "${DR_MD1_MEMBERS[@]}" "${DR_MD2_MEMBERS[@]}"; do
+	was=$DR_RUN/01-member-$id now=$DR_RUN/09-member-$id
+	if [[ ! -s $was.head ]]; then
+		info "no md metadata recorded for $id (step 01 did not get that far)"
+		continue
 	fi
+	member_record "$id" "$now" || fail "cannot re-read the md metadata of $id"
+	[[ $(cat "$now.head") == "$(cat "$was.head")" ]] &&
+		pass "$id: bytes 0..$(cut -d' ' -f1 "$was.head") (superblock, bitmap) unchanged" ||
+		fail "$id: raw md metadata area CHANGED ($was.head vs $now.head)"
+	for opt in examine examine-bitmap; do
+		f=${opt#examine-} # the record files are .examine and .bitmap
+		if diff -u "$was.$f" "$now.$f" >"$now.$f.diff"; then
+			pass "$id: mdadm --$opt output unchanged"
+		else
+			fail "$id: mdadm --$opt output CHANGED (see $now.$f.diff)"
+		fi
+	done
+	info "$id: md events $(sed -n 's/^ *Events : //p' "$now.examine") (as before 01)"
 done
 
 assert_phys_ro
 assert_no_writes
+counters_done=1
 # Everything below /run/dryrun lives in RAM and dies with the reboot.
 info "Copy the logs off the box first, e.g. on surface:"
 info "  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@${DR_ADDRESS%/*} \\"

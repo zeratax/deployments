@@ -4,11 +4,13 @@
 # the LED controller's I2C adapter (listed, never probed), and LAST the fans: load the
 # frankcrawford it87 driver and only record fan/pwm values. Never writes a pwm file.
 # Loading it87 is last on purpose: `ignore_resource_conflict` can race with ACPI and reset
-# the box, and if that happens the log line right before it says why.
+# the box, and if that happens the log line right before it says why. For the same reason it
+# is only loaded once 08 (the UGOS rollback image) has passed; DR_FORCE=1 overrides.
 # (pass/warn/fail always return 0, so `cond && pass || fail` is a safe if/else: SC2015 off.)
 # shellcheck source=lib.sh
 . "${BASH_SOURCE[0]%/*}/lib.sh"
 dr_init 06-hw-checks
+require_pass 00-preflight
 dr_guard
 out=$DR_RUN/06-hw
 mkdir -p "$out"
@@ -97,7 +99,16 @@ if [[ $it87_file == */updates/it87.ko* ]]; then
 else
 	fail "it87 resolves to '$it87_file', not the frankcrawford build in updates/; not loading it"
 fi
-if [[ $it87_file == */updates/it87.ko* ]] && ! lsmod | grep '^it87 ' >/dev/null; then
+load=1
+if [[ $(cut -d' ' -f1 "$DR_RUN/08-image-system-disk.status" 2>/dev/null) != PASS ]]; then
+	if [[ ${DR_FORCE:-0} == 1 ]]; then
+		warn "08 (rollback image) has not passed; loading it87 anyway because DR_FORCE=1"
+	else
+		warn "it87 not loaded: it can reset the box, so run dryrun-08-image-system-disk first, then 06 again"
+		load=0
+	fi
+fi
+if ((load)) && [[ $it87_file == */updates/it87.ko* ]] && ! lsmod | grep '^it87 ' >/dev/null; then
 	for opts in "" "ignore_resource_conflict=1"; do
 		log ">>> loading it87 ${opts:-(no options)} NOW. If the box resets in the next minutes, this modprobe is why. <<<"
 		kmsg "06: loading it87 ${opts:-without options}"

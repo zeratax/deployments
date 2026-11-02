@@ -16,9 +16,13 @@
 #     LVs are activated read-only, btrfstune only ever runs on dm-snapshots of the LVs, and
 #     the USB backup disk is only mounted through a snapshot. All COW files live in one
 #     size-capped tmpfs.
-#  4. Proof: per-disk write counters stay 0; md superblocks, PV areas and origin regions are
-#     compared before/after (step 09); the VM test hashes the raw disk images.
-#  5. Escape hatches: hardware watchdog, dead-man timers, thermal guard, panic=30.
+#  4. Proof: per-disk write counters stay 0; md metadata (raw, O_DIRECT), PV areas and origin
+#     regions are compared before/after (step 09); the VM test hashes the raw disk images.
+#  5. Escape hatches: hardware watchdog (armed again from the initrd: UGOS's it87_wdt stops it
+#     at the kexec, so the jump itself and early boot are not covered), job timeouts on the
+#     boot targets, dead-man timers, thermal guard (heat and lost sensors), panic=30, and the
+#     power button (a short press reboots into UGOS). Anything that powers the box off, or a
+#     hang before the initrd arms the watchdog, needs a human at the box (RUNBOOK).
 {
   config,
   lib,
@@ -58,6 +62,9 @@ let
     ugreen-btrfs-progs
     util-linux
     e2fsprogs
+    dosfstools # fsck.vfat -n of the system disk's ESP (08)
+    gptfdisk # sgdisk -v (08)
+    age # 08 encrypts the system-disk image to Jona's key
     smartmontools
     nvme-cli
     hdparm
@@ -201,12 +208,16 @@ let
     DR_POOL2_SHARES = pool2.shareRoots;
     DR_FLAGS_UGACL = incompatUgacl;
     DR_FLAGS_STOCK = incompatStock;
-    # 32 GiB RAM: sparse COWs of 8 GiB each in a tmpfs capped at 17 GiB leave >= 15 GiB for
-    # the system. Steps 04/05 write a few MiB; only step 07 (docker) can use real space.
+    # RAM budget, 32 GiB (31 usable): the sparse COWs can grow to 8 + 8 GiB for the pools plus
+    # 6 x 256 MiB (5 md members, the USB disk) = 17.5 GiB, and the tmpfs cap is exactly that
+    # (lib.sh refuses a smaller one). Steps 04/05 write a few MiB; only 07 (docker) uses real
+    # space, and stops dockerd at 70 % COW or < 2 GiB MemAvailable. The system needs ~1.5 GiB
+    # (650 MiB squashfs in the initramfs); pool2's check is capped at 8 GiB (04, COWs still
+    # empty), pool1's background lowmem check at 6 GiB.
     DR_COW_POOL1 = "8G";
     DR_COW_POOL2 = "8G";
-    DR_COW_MEMBER = "256M"; # per md member; md only writes its bitmap superblock there
-    DR_COW_TMPFS = "17G";
+    DR_COW_MEMBER = "256M"; # per md member and for the USB disk; md only writes its bitmap there
+    DR_COW_TMPFS = "17920M";
     DR_COW_ABORT_PCT = "70";
     DR_MEM_ABORT_MIB = "2048";
     DR_USB_LABEL = usbLabel;
@@ -223,6 +234,10 @@ let
     DR_WATCHDOG_IDENTITY = watchdogIdentity;
     DR_UPS_USB_ID = upsUsbId;
     DR_POOL1_CHECK_TIMEBOX = "2h";
+    DR_POOL1_CHECK_MEMMAX = "6G";
+    DR_POOL2_CHECK_TIMEBOX = "1h";
+    DR_POOL2_CHECK_MEMMAX = "8G";
+    DR_AGE_RECIPIENT = ageRecipient; # step 08's image holds UGOS's secrets
     DR_QGROUP_COW_MAX_PCT = "50"; # 05b: pool1's quota disable only with this much COW to spare
     # 05c inventory: "<pool>:<path>", small and critical trees first, Media last (it is huge).
     DR_INVENTORY_TREES = [
@@ -255,11 +270,14 @@ let
     DR_DEADMAN_ALIVE = cfg.aliveTimeout;
     DR_DEADMAN_CAP = cfg.maxRuntime;
     DR_DEADMAN_RECHECK = cfg.capRecheck;
+    DR_DEADMAN_EXTEND_VALID = toString cfg.extendValid;
     # thermal guard
     DR_HWMON_ROOT = "/sys/class/hwmon";
     DR_THERMAL_STATE = "/run/dryrun/thermal.status";
+    DR_THERMAL_SENSORS = "/run/dryrun/thermal.sensors"; # every sensor seen this boot
     DR_THERMAL_INTERVAL = "30";
     DR_THERMAL_SAMPLES = "2";
+    DR_THERMAL_MISSING_SAMPLES = "10"; # a sensor gone for this many samples reboots too
     DR_THERMAL_LOG_EVERY = "10";
     DR_HDD_MAX = "50";
     DR_NVME_MAX = "80";
@@ -272,6 +290,10 @@ let
     kexecWatchdog = cfg.kexecWatchdog;
     aliveDefault = cfg.aliveTimeout;
     capDefault = cfg.maxRuntime;
+    md1Uuid = facts.md1.uuid;
+    md1Devices = toString facts.md1.devices;
+    md2Uuid = facts.md2.uuid;
+    md2Devices = toString facts.md2.devices;
   };
   postCheck = pkgs.replaceVars ./ugos/ugos-post-check.sh {
     inherit (facts) incompatUgacl;
@@ -300,7 +322,12 @@ in
     maxRuntime = lib.mkOption {
       type = lib.types.str;
       default = "4h";
-      description = "Reboot this long after boot unless /run/dryrun-extend exists (dryrun.cap=).";
+      description = "Reboot this long after boot unless /run/dryrun-extend is fresh (dryrun.cap=).";
+    };
+    extendValid = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 7200;
+      description = "Seconds a touch of /run/dryrun-extend holds the cap off; touch it again to renew.";
     };
     capRecheck = lib.mkOption {
       type = lib.types.str;
@@ -320,7 +347,7 @@ in
     kexecWatchdog = lib.mkOption {
       type = lib.types.str;
       default = "10min";
-      description = "Launcher default for UGOS's KExecWatchdogUSec, so a hang before our systemd runs still resets the box.";
+      description = "Launcher default for UGOS's KExecWatchdogUSec. It only covers UGOS's own shutdown: UGOS's it87_wdt stops the timer at the kexec itself.";
     };
   };
 
@@ -370,11 +397,49 @@ in
     boot.kernelParams = [
       "panic=30" # a kernel panic reboots into UGOS after 30 s
       "systemd.crash_reboot=1" # so does a crashed PID 1
-      "watchdog.open_timeout=600" # a WDT left running by the kexec gets 10 min of kernel pings, no more
+      # UGOS's it87_wdt stops the timer at the kexec (watchdog_stop_on_reboot), so nothing
+      # watches the jump. PID 1 arms it again already in the initrd (where the module loads),
+      # and keeps it armed in stage 2.
+      "systemd.watchdog_device=/dev/watchdog0"
+      "systemd.watchdog_sec=10min"
+      "watchdog.open_timeout=600" # should a WDT ever be found running: 10 min of kernel pings, no more
       "systemd.gpt_auto=0" # never auto-mount or swap on partitions found on the disks
       "rd.systemd.gpt_auto=0"
       "noresume" # never resume from a hibernation image found on a disk
     ];
+    # PID 1 retries opening a missing watchdog at most every 5 s, and the initrd is usually
+    # over sooner: it gets until PID 1 has armed the watchdog (20 s at most), and the
+    # systemctl calls keep PID 1's loop, which does the retry, turning.
+    boot.initrd.systemd.services.dryrun-watchdog-armed = {
+      description = "Wait until PID 1 has armed the hardware watchdog";
+      wantedBy = [ "initrd.target" ];
+      before = [ "initrd.target" ];
+      after = [ "systemd-modules-load.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        for _ in $(seq 40); do
+          if [ "$(cat /sys/class/watchdog/watchdog0/state 2>/dev/null)" = active ]; then
+            echo "hardware watchdog armed by PID 1 in the initrd"
+            exit 0
+          fi
+          systemctl show -p Version >/dev/null 2>&1 || true
+          sleep 0.5
+        done
+        echo "hardware watchdog still not armed after 20 s; stage 2 tries again"
+      '';
+    };
+    # A boot that hangs on a job (PID 1 alive and pinging the watchdog) goes back to UGOS too.
+    boot.initrd.systemd.targets.initrd.unitConfig = {
+      JobTimeoutSec = "15min";
+      JobTimeoutAction = "reboot-force";
+    };
+    systemd.targets.multi-user.unitConfig = {
+      JobTimeoutSec = "15min";
+      JobTimeoutAction = "reboot-force";
+    };
     hardware.firmware = [ i915Firmware ];
 
     # --- read-only disks -------------------------------------------------------------------------
@@ -400,6 +465,7 @@ in
     '';
     swapDevices = lib.mkForce [ ];
     services.fstrim.enable = false;
+    boot.bcache.enable = false; # no bcache udev rules registering anything found on a disk
     # systemd-pstore deletes crash records from the EFI/firmware backend after reading them.
     systemd.services.systemd-pstore.enable = false;
 
@@ -434,9 +500,17 @@ in
     };
 
     # --- sshd: root by key only; host keys are generated at boot (the store is world-readable) --
+    # IPv4 from the LAN only: the ::155 token can re-open UGOS's Fritz!Box IPv6 pinhole, so
+    # port 22 must not answer on a global IPv6 address. sshd does not even listen on IPv6.
     services.openssh = {
       enable = true;
-      openFirewall = true;
+      openFirewall = false;
+      listenAddresses = [
+        {
+          addr = "0.0.0.0";
+          port = 22;
+        }
+      ];
       hostKeys = [
         {
           type = "ed25519";
@@ -449,6 +523,12 @@ in
         KbdInteractiveAuthentication = false;
       };
     };
+    networking.firewall.extraCommands = ''
+      iptables -A nixos-fw -i ${facts.nic.name} -s ${facts.nic.lan} -p tcp --dport 22 -j nixos-fw-accept
+    '';
+    # A short press of the power button returns to UGOS (logind's default would power off,
+    # and the box then stays off until someone presses it again).
+    services.logind.settings.Login.HandlePowerKey = "reboot";
     users.mutableUsers = false;
     users.users.root = {
       hashedPassword = "!";
@@ -461,7 +541,9 @@ in
 
       NAS DRY RUN (RAM only, all disks read-only). Any reboot returns to UGOS.
         touch /run/dryrun-alive    within ${cfg.aliveTimeout} of boot, or it reboots by itself
-        touch /run/dryrun-extend   to run past ${cfg.maxRuntime}
+        touch /run/dryrun-extend   to run past ${cfg.maxRuntime}; each touch counts for ${
+          toString (cfg.extendValid / 60)
+        } min
         dryrun-status              where are we; procedure: dryrun-00-preflight ... dryrun-09-teardown
         RUNBOOK                    /etc/dryrun/RUNBOOK.md
     '';
@@ -500,11 +582,28 @@ in
     };
     systemd.services.dryrun-deadman-cap = {
       description = "Dry run hard cap check: /run/dryrun-extend";
-      environment.DR_CAP_GRACE = toString cfg.capGrace;
+      environment = {
+        DR_CAP_GRACE = toString cfg.capGrace;
+        DR_EXTEND_VALID = toString cfg.extendValid;
+      };
       serviceConfig = {
         Type = "oneshot";
         TimeoutStartSec = "infinity";
         ExecStart = "${tools}/bin/dryrun-deadman cap";
+      };
+    };
+    # Every touch of /run/dryrun-extend lands in the journal, with the time it holds until.
+    systemd.paths.dryrun-deadman-extend = {
+      description = "Dry run: log renewals of /run/dryrun-extend";
+      wantedBy = [ "paths.target" ];
+      pathConfig.PathChanged = "/run/dryrun-extend";
+    };
+    systemd.services.dryrun-deadman-extend = {
+      description = "Dry run: log a renewal of /run/dryrun-extend";
+      environment.DR_EXTEND_VALID = toString cfg.extendValid;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${tools}/bin/dryrun-deadman extend";
       };
     };
     systemd.services.dryrun-thermal-guard = {
@@ -541,10 +640,12 @@ in
           echo ${lib.escapeShellArg cmdline} > $out/cmdline
           install -m755 ${launcher} $out/launch-from-ugos.sh
           install -m755 ${postCheck} $out/ugos-post-check.sh
+          install -m755 ${./verify-image.sh} $out/verify-image.sh # for the receiving host (08)
           install -m644 ${./RUNBOOK.md} $out/RUNBOOK.md
-          shellcheck $out/launch-from-ugos.sh $out/ugos-post-check.sh
+          shellcheck $out/launch-from-ugos.sh $out/ugos-post-check.sh $out/verify-image.sh
           cd $out
-          sha256sum bzImage initrd kexec cmdline launch-from-ugos.sh ugos-post-check.sh RUNBOOK.md > SHA256SUMS
+          sha256sum bzImage initrd kexec cmdline launch-from-ugos.sh ugos-post-check.sh verify-image.sh \
+            RUNBOOK.md > SHA256SUMS
         '';
   };
 }

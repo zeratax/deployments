@@ -13,6 +13,7 @@ rec {
     mac = "6c:1f:f7:a8:7e:40"; # AQC113, PCI 0000:58:00.0, the cabled port (eth0 on UGOS)
     mac2 = "6c:1f:f7:a8:7e:41"; # AQC113, PCI 0000:57:00.0, unused: lan1, left unconfigured
     address = "192.168.178.161/24";
+    lan = "192.168.178.0/24"; # the only network sshd answers to
     gateway = "192.168.178.1";
     dns = "192.168.178.1";
     ipv6Token = "static:::155"; # the interface-ID the Fritz!Box pinhole expects
@@ -121,6 +122,9 @@ rec {
 
   watchdogIdentity = "IT87 WDT";
   upsUsbId = "0764:0501";
+
+  # Jona's age key (public half): the system-disk image of step 08 is encrypted to it.
+  ageRecipient = "age18uvwwzlnhlts8rc2q3p57da3sh8fjpg3ur7ltjn8wtxem0mu5f5sjtwxdc";
 
   # uid:gid:supplementary groups, as on UGOS (README "Users and groups").
   jonaa = "1000:10:10,100,121,133,1000";

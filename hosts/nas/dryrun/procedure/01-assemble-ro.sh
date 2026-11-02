@@ -3,8 +3,9 @@
 # 01 assemble read-only: md1 and md2 explicitly by UUID, `--readonly`, then exactly the two
 # LVs, activated read-only. md does not run on the raw member partitions: each member gets a
 # dm-snapshot in RAM first, because md rewrites its bitmap superblock on every member at every
-# start, read-only or not (found by the VM test: 1 sector per HDD). Records each member's md
-# superblock and the PV metadata areas first, so 09 can prove none of them changed.
+# start, read-only or not (found by the VM test: 1 sector per HDD). First records, per member,
+# the raw bytes before the data area (superblock, bitmap; O_DIRECT) with `mdadm --examine` and
+# `--examine-bitmap`, and the PV metadata areas, so 09 can prove none of them changed.
 # (pass/warn/fail always return 0, so `cond && pass || fail` is a safe if/else: SC2015 off.)
 # shellcheck source=lib.sh
 . "${BASH_SOURCE[0]%/*}/lib.sh"
@@ -27,9 +28,12 @@ assemble() { # <n>
 	for id in "${ids[@]}"; do
 		[[ -b $(byid "$id") ]] || die "md$n member missing: $id"
 		[[ $(blockdev --getro "$(byid "$id")") == 1 ]] || die "md$n member $id is writable"
-		# The on-disk superblock exactly as UGOS left it; written once, compared by 09.
-		st=$DR_RUN/01-examine-$id.txt
-		[[ -e $st ]] || mdadm --examine "$(byid "$id")" >"$st"
+		# md's on-disk metadata exactly as UGOS left it; recorded once, compared by 09.
+		st=$DR_RUN/01-member-$id
+		if [[ ! -s $st.head ]]; then
+			member_record "$id" "$st" || die "no md data offset for $id (see $st.examine)"
+			info "$id: md metadata recorded (0..$(cut -d' ' -f1 "$st.head") bytes, events $(sed -n 's/^ *Events : //p' "$st.examine"))"
+		fi
 		make_snapshot "$(member_ov "$id")" "$(byid "$id")" "$DR_COW_MEMBER"
 		[[ $(dm_target "$(member_ov "$id")") == snapshot ]] || die "$(member_ov "$id") is not a snapshot"
 		members+=("/dev/mapper/$(member_ov "$id")")

@@ -61,6 +61,8 @@ dr__finish() {
 	local rc=$? result=PASS w
 	trap - ERR
 	set +e
+	# A step may define dr_finally: it runs on every exit, die included, before the summary.
+	if declare -F dr_finally >/dev/null; then dr_finally; fi
 	if ((rc != 0 && ${#DR_FAILS[@]} == 0)); then
 		DR_FAILS+=("aborted with exit code $rc (see the ERROR line above)")
 	fi
@@ -163,9 +165,18 @@ assert_no_writes() {
 		fi
 	done < <(write_counters)
 	((dirty == 0)) && pass "no write or discard reached any physical disk since boot (block-layer counters all 0)"
-	if dmesg | grep 'Trying to write to read-only block-device' >/dev/null; then
+	# The kernel warns once per device. The journal keeps the whole boot's kernel log (the ring
+	# buffer rotates within hours); dmesg covers the last moments journald has not read yet.
+	if { dmesg 2>/dev/null || true; journalctl -k -b -q --no-pager -o cat 2>/dev/null || true; } |
+		grep 'Trying to write to read-only block-device' >/dev/null; then
 		fail "kernel log: something tried to write to a read-only block device"
 	fi
+}
+
+# Print the counters themselves, e.g. on the way out of a step that died.
+show_write_counters() {
+	info "physical-disk counters (dev write_ios write_sectors discard_ios discard_sectors):"
+	write_counters | sed 's/^/      /' >&2
 }
 
 byid() { printf '/dev/disk/by-id/%s\n' "$1"; }
@@ -191,8 +202,29 @@ dm_target() { dmsetup table "$1" 2>/dev/null | awk 'NR==1{print $3}'; }
 # warns about writes from md/dm to read-only devices. The member overlays take those writes.
 member_ov() { printf 'drm-%s\n' "$1"; }
 
+# What md keeps outside the array data of member <by-id>: bytes 0..data_offset (superblock,
+# write-intent bitmap, bad-block log), hashed with O_DIRECT after dropping the page cache,
+# plus `mdadm --examine` and `--examine-bitmap`. Files: <prefix>.{examine,bitmap,head}.
+member_record() { # <by-id> <prefix>
+	local dev off
+	dev=$(byid "$1")
+	blockdev --flushbufs "$dev"
+	mdadm --examine "$dev" >"$2.examine" 2>&1 || true
+	{ mdadm --examine-bitmap "$dev" 2>&1 || echo "(mdadm --examine-bitmap exited $?)"; } >"$2.bitmap"
+	off=$(sed -n 's/^ *Data Offset : \([0-9]*\) sectors.*/\1/p' "$2.examine")
+	[[ $off =~ ^[0-9]+$ ]] || return 1
+	printf '%s %s\n' $((off * 512)) "$(hash_region "$dev" 0 $((off * 512)))" >"$2.head"
+}
+
 # Size-capped tmpfs that holds every COW file, so a runaway COW can never eat the system's RAM.
+# It must fit every COW at its nominal size: if the tmpfs filled up first, the snapshot would
+# get a write error and turn invalid instead of reporting itself full.
 cow_tmpfs() {
+	local need cap
+	need=$(($(numfmt --from=iec "$DR_COW_POOL1") + $(numfmt --from=iec "$DR_COW_POOL2") +
+		(${#DR_MD1_MEMBERS[@]} + ${#DR_MD2_MEMBERS[@]} + 1) * $(numfmt --from=iec "$DR_COW_MEMBER")))
+	cap=$(numfmt --from=iec "$DR_COW_TMPFS")
+	((cap >= need)) || die "COW tmpfs cap $DR_COW_TMPFS < the $(numfmt --to=iec "$need") its COWs can grow to"
 	mkdir -p "$DR_COW_DIR"
 	if ! mountpoint -q "$DR_COW_DIR"; then
 		run mount -t tmpfs -o "size=$DR_COW_TMPFS,mode=0700" dryrun-cow "$DR_COW_DIR"
@@ -311,7 +343,27 @@ assert_no_background() {
 	done
 }
 
-# sha256 of <len> bytes at <offset> (both multiples of 4 KiB), read with O_DIRECT.
+# `btrfs check --readonly [args] <pool n overlay>` as transient unit dryrun-check-pool<n>,
+# capped by MemoryMax (the COWs live in the same RAM) and RuntimeMaxSec. Output lands in
+# $DR_RUN/04-check-pool<n>.log, the exit code in .rc, or "killed (<systemd result>)" if the
+# cap stopped it. "wait" blocks until it is done; "background" returns at once.
+check_unit() { # <n> <wait|background> <RuntimeMaxSec> <MemoryMax> <Nice> [btrfs check args...]
+	local n=$1 mode=$2 box=$3 mem=$4 nice=$5 unit=dryrun-check-pool$1 log rc args
+	shift 5
+	log=$DR_RUN/04-check-pool$n.log rc=$DR_RUN/04-check-pool$n.rc
+	rm -f "$rc"
+	systemctl reset-failed "$unit.service" 2>/dev/null || true
+	args=(--unit="$unit" --description="dry run: btrfs check of pool${n}ov"
+		-p RuntimeMaxSec="$box" -p MemoryMax="$mem" -p MemorySwapMax=0 -p Nice="$nice")
+	[[ $mode == wait ]] && args+=(--wait --quiet)
+	run systemd-run "${args[@]}" "$(command -v bash)" -c \
+		"$(command -v btrfs) check --readonly $* $(ov_dev "$n") >$log 2>&1; echo \$? >$rc" || true
+	if [[ $mode == wait && ! -s $rc ]]; then
+		echo "killed ($(systemctl show -p Result --value "$unit.service" 2>/dev/null || echo unknown))" >"$rc"
+	fi
+}
+
+# sha256 of <len> bytes at <offset> (multiples of the logical block size), read with O_DIRECT.
 hash_region() {
 	dd if="$1" iflag=direct,skip_bytes,count_bytes skip="$2" count="$3" bs=1M status=none |
 		sha256sum | cut -d' ' -f1

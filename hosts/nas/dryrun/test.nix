@@ -141,16 +141,23 @@ let
       for d in ${lib.escapeShellArgs (map byid (hddIds ++ [ (facts.nvmeId facts.dataNvme) ]))}; do
         part "$d" UGREEN-PRO
       done
+      # The system disk like UGOS's, in small: ESP, ext4, swap, ext4 with data in it.
       sys=${byid (facts.nvmeId facts.systemNvme)}
       sgdisk --zap-all "$sys"
-      sgdisk -n1:2048:+16M -c1:kernel -t1:ef00 -n2:0:0 -c2:USER-DATA "$sys"
+      sgdisk -n1:2048:+8M -c1:kernel -t1:ef00 -n2:0:+16M -c2:rootfs -t2:8300 \
+        -n3:0:+4M -c3:swap -t3:8200 -n4:0:0 -c4:USER-DATA -t4:8300 "$sys"
       usb=${byid (facts.ataId facts.usbDisk)}
       sgdisk --zap-all "$usb"
       sgdisk -n1:2048:0 -c1:primary "$usb"
       udevadm settle
       mkfs.vfat -n kernel "$sys-part1"
-      mkfs.ext4 -q -L USER-DATA "$sys-part2"
-      head -c 1M /dev/urandom | dd of="$sys-part2" bs=1M seek=8 conv=notrunc status=none
+      mkfs.ext4 -q -L rootfs "$sys-part2"
+      mkswap -L swap "$sys-part3"
+      mkfs.ext4 -q -L USER-DATA "$sys-part4"
+      mkdir -p /mnt/sys
+      mount "$sys-part4" /mnt/sys
+      head -c 1M /dev/urandom >/mnt/sys/random.bin
+      umount /mnt/sys
 
       mdadm --create /dev/md1 --run --metadata=1.2 --level=5 --raid-devices=4 --chunk=64 \
         --layout=left-symmetric --bitmap=internal --uuid=${facts.md1.uuid} \
@@ -293,6 +300,35 @@ let
     '';
   };
 
+  # Container configs for the audit of step 07: two allowed, the rest refused.
+  fakeContainers = pkgs.writeShellApplication {
+    name = "dryrun-test-fake-containers";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      d=''${1:?target dir}
+      mk() { # <id> <name> <image> <hostconfig.json>
+        mkdir -p "$d/$1"
+        printf '%s\n' "$4" >"$d/$1/hostconfig.json"
+        printf '{"Name": "/%s", "Config": {"Image": "%s"}}\n' "$2" "$3" >"$d/$1/config.v2.json"
+      }
+      mk aaa jellyfin jellyfin/jellyfin:10 '{"Devices": [{"PathOnHost": "/dev/dri/renderD128"}], "Binds": ["/volume1/Media:/media:ro"]}'
+      mk bbb tailscale tailscale/tailscale:stable '{"CapAdd": ["NET_ADMIN", "SYS_MODULE"], "Devices": [{"PathOnHost": "/dev/net/tun"}]}'
+      mk ccc portainer portainer/portainer-ce '{"Privileged": true}'
+      mk ddd scrutiny ghcr.io/analogj/scrutiny '{"CapAdd": ["SYS_RAWIO"], "Devices": [{"PathOnHost": "/dev/sda"}]}'
+      mk eee netdata netdata/netdata '{"CapAdd": ["CAP_SYS_ADMIN"], "Binds": ["/proc:/host/proc:ro", "/sys/:/host/sys:ro"]}'
+      mk fff dozzle amir20/dozzle '{"Mounts": [{"Type": "bind", "Source": "/dev", "Target": "/dev"}]}'
+      mk ggg wireguard linuxserver/wireguard '{"CapAdd": ["NET_ADMIN", "SYS_MODULE"]}'
+      mk hhh rootfs busybox '{"Binds": ["/:/host"]}'
+      mk iii everything alpine '{"CapAdd": ["ALL"]}'
+    '';
+  };
+
+  # The receiving host's check of step 08's image, run inside the image for the test.
+  verifyImage = pkgs.runCommand "dryrun-verify-image" { } ''
+    install -Dm755 ${./verify-image.sh} $out/bin/dryrun-verify-image
+    patchShebangs $out/bin
+  '';
+
   # 0 sectors written to and discarded from every physical disk since this boot.
   assertNoWrites = pkgs.writeShellApplication {
     name = "dryrun-test-assert-no-writes";
@@ -316,8 +352,9 @@ pkgs.testers.runNixOSTest {
     { pkgs, ... }:
     {
       virtualisation = vmBase;
-      boot.swraid.enable = false; # the stand-in never assembles anything by itself
-      # UGOS runs its IT87 watchdog like this; the launcher arms it across the kexec.
+      boot.swraid.enable = false; # the test assembles the arrays by hand, as UGOS would run them
+      # UGOS runs its watchdog like this. Its driver stops the timer at the kexec (as i6300esb
+      # does here); the image arms it again from its initrd.
       systemd.settings.Manager.RuntimeWatchdogSec = "20min";
       environment.systemPackages = [
         provision
@@ -339,8 +376,10 @@ pkgs.testers.runNixOSTest {
       hardware.firmware = lib.mkForce [ ]; # no iGPU in the VM
       environment.systemPackages = [
         fakeSensors
+        fakeContainers
         assertIdle
         assertNoWrites
+        verifyImage
       ];
       nasDryrun = {
         watchdogModule = "i6300esb";
@@ -350,8 +389,11 @@ pkgs.testers.runNixOSTest {
           DR_COW_POOL1 = "256M";
           DR_COW_POOL2 = "256M";
           DR_COW_MEMBER = "64M";
-          DR_COW_TMPFS = "900M";
+          DR_COW_TMPFS = "900M"; # >= 256M + 256M + 6 x 64M
           DR_POOL1_CHECK_TIMEBOX = "10min";
+          DR_POOL1_CHECK_MEMMAX = "1G";
+          DR_POOL2_CHECK_TIMEBOX = "10min";
+          DR_POOL2_CHECK_MEMMAX = "1G";
           DR_HWMON_ROOT = "/run/dryrun-test-hwmon";
           DR_THERMAL_INTERVAL = "3";
         };
@@ -365,7 +407,13 @@ pkgs.testers.runNixOSTest {
       firstHddPart1 = byid "${builtins.head hddIds}-part1";
       nvmePart1 = byid "${facts.nvmeId facts.dataNvme}-part1";
       sysDisk = byid (facts.nvmeId facts.systemNvme);
+      assemble =
+        n: members:
+        "mdadm --assemble /dev/md${toString n} --uuid=${facts."md${toString n}".uuid} ${lib.escapeShellArgs members}";
     in
+    # The initrd's job timeout cannot be queried after switch-root: check the generated unit.
+    assert lib.hasInfix "JobTimeoutAction=reboot-force"
+      nodes.dryrun.boot.initrd.systemd.units."initrd.target".text;
     ''
       import hashlib
       import os
@@ -402,22 +450,67 @@ pkgs.testers.runNixOSTest {
           nas.wait_for_unit("multi-user.target")
           nas.succeed("provision-replica >&2")
           nas.shutdown()
-      before = disk_hashes()
-      print(before)
 
-      with subtest("the real launcher kexecs from the stand-in into the dry-run image"):
+      with subtest("the launcher refuses unless md1/md2 are complete and idle, then kexecs into the image"):
           nas.start()
           nas.wait_for_unit("multi-user.target")
           # Like copying the tree to /volume2/tmp (symlinks kept: the store is shared, RAM is not).
           nas.succeed("cp -r ${tree} /root/dryrun")
+          out = nas.fail("/root/dryrun/launch-from-ugos.sh --check 2>&1")
+          assert "is not assembled" in out, out
+          # UGOS runs both arrays read-write; the stand-in does the same from here on.
+          nas.succeed("${assemble 1 md1Members} && ${assemble 2 md2Members}")
+          # A check in progress, throttled so it outlasts the launcher: refused.
+          nas.succeed(
+              "for f in sync_speed_min sync_speed_max; do echo 1 > /sys/block/md1/md/$f; done"
+              " && echo check > /sys/block/md1/md/sync_action"
+          )
+          out = nas.fail("/root/dryrun/launch-from-ugos.sh --check 2>&1")
+          assert "sync_action check" in out, out
+          nas.succeed(
+              "echo idle > /sys/block/md1/md/sync_action"
+              " && for f in sync_speed_min sync_speed_max; do echo system > /sys/block/md1/md/$f; done"
+          )
+          nas.wait_until_succeeds("grep -qx idle /sys/block/md1/md/sync_action", timeout=60)
           nas.succeed("/root/dryrun/launch-from-ugos.sh --check >&2")
-          assert_disks_unchanged("on the stand-in, before the kexec")
+          nas.succeed("test \"$(cat /sys/kernel/kexec_loaded)\" = 0")  # --check unloaded it again
           nas.execute("/root/dryrun/launch-from-ugos.sh --yes >&2 &", check_return=False)
           nas.connected = False
           nas.connect()
           nas.wait_for_unit("multi-user.target")
           nas.succeed('[ "$(hostname)" = nas-dryrun ]')
           nas.succeed("grep -q 'init=${nodes.dryrun.system.build.toplevel}/init' /proc/cmdline")
+      # The stand-in's own md writes (assembly, check, its shutdown) are done; from here on only
+      # the image runs, and it must not change a single byte.
+      before = disk_hashes()
+      print(before)
+
+      with subtest("watchdog armed by the initrd's PID 1, job timeouts, sshd IPv4-LAN only, power key"):
+          # --merge also reads the initrd's journal files (--boot and --merge do not combine).
+          journal = nas.succeed(
+              "journalctl -m -o short-monotonic --no-pager -q _BOOT_ID=$(tr -d - </proc/sys/kernel/random/boot_id)"
+          )
+
+
+          def first(text):
+              for line in journal.splitlines():
+                  if text in line and line.startswith("["):
+                      return float(line[1 : line.index("]")])
+              return None
+
+
+          armed = first("Using hardware watchdog /dev/watchdog0: 'i6300ESB timer'")
+          switched = first("Switching root.")
+          assert armed is not None and switched is not None and armed < switched, (armed, switched)
+          assert "hardware watchdog armed by PID 1 in the initrd" in journal
+          nas.succeed("systemctl show -p JobTimeoutUSec multi-user.target | grep -qx 'JobTimeoutUSec=15min'")
+          nas.succeed("systemctl show -p JobTimeoutAction multi-user.target | grep -qx 'JobTimeoutAction=reboot-force'")
+          nas.succeed("ss -Hltn 'sport = :22' | grep -F '0.0.0.0:22' >/dev/null")
+          nas.succeed("! ss -Hltn 'sport = :22' | grep -F '[::]' >/dev/null")
+          nas.succeed("test \"$(iptables -S nixos-fw | grep -c -- '--dport 22')\" = 1")
+          nas.succeed("iptables -S nixos-fw | grep -- '--dport 22' | grep -F -- '-s ${facts.nic.lan} -i lan0' >/dev/null")
+          nas.succeed("! ip6tables -S nixos-fw | grep -- '--dport 22' >/dev/null")
+          nas.succeed("grep -qx 'HandlePowerKey=reboot' /etc/systemd/logind.conf")
 
       with subtest("NICs named by MAC despite the probe order: lan0 = :40 with the static address"):
           lan1_pci = nas.succeed("basename $(readlink -f /sys/class/net/lan1/device)").strip()
@@ -459,6 +552,8 @@ pkgs.testers.runNixOSTest {
           nas.succeed("dryrun-02-expect-mount-failure >&2")
           nas.succeed("dryrun-03-overlay >&2")
           nas.succeed("dryrun-04-clear-on-overlay --check-pool1 >&2")
+          nas.succeed("grep -q 'in unit dryrun-check-pool2 (MemoryMax=1G' /run/dryrun/04-clear-on-overlay.log")
+          nas.succeed("grep -qx 0 /run/dryrun/04-check-pool2.rc")
           nas.wait_until_succeeds("test -e /run/dryrun/04-check-pool1.rc", timeout=600)
           nas.succeed("cat /run/dryrun/04-check-pool1.log >&2; grep -qx 0 /run/dryrun/04-check-pool1.rc")
           nas.succeed("dryrun-05-mount-verify >&2")
@@ -480,17 +575,41 @@ pkgs.testers.runNixOSTest {
           )
           nas.succeed("grep -q '#recycle' /run/dryrun/05c-key-paths.txt && test -s /run/dryrun/05c-summary.txt")
 
-      with subtest("08 streams the system disk with matching hashes"):
-          nas.succeed("dryrun-08-image-system-disk stream > /tmp/system.img.zst")
-          nas.succeed("zstd -q -t /tmp/system.img.zst")
-          raw = nas.succeed("cut -d' ' -f1 /run/dryrun/08-system-disk.raw.sha256").strip()
-          zst = nas.succeed("cut -d' ' -f1 /run/dryrun/08-system-disk.zst.sha256").strip()
-          assert nas.succeed("zstd -dc /tmp/system.img.zst | sha256sum").split()[0] == raw
-          assert nas.succeed("sha256sum < ${sysDisk}").split()[0] == raw
-          assert nas.succeed("sha256sum < /tmp/system.img.zst").split()[0] == zst
+      with subtest("07 audits containers, runs dockerd in an empty netns, watched beyond the step"):
+          nas.succeed("dryrun-test-fake-containers /tmp/fake-containers")
+          out = nas.succeed("dryrun-07-docker-netns --audit-only /tmp/fake-containers 2>&1")
+          refused = {l.split("refused: ")[1].split()[0] for l in out.splitlines() if "refused: " in l}
+          assert refused == {"ccc", "ddd", "eee", "fff", "ggg", "hhh", "iii"}, refused
+          for why in ["privileged", "cap-add SYS_RAWIO; device /dev/sda", "cap-add SYS_ADMIN; bind /proc; bind /sys/",
+                      "bind /dev", "cap-add SYS_MODULE (tailscale only)", "bind /", "cap-add ALL"]:
+              assert why in out, why
+          nas.succeed("dryrun-07-docker-netns --minutes 0 --keep-running >&2")
+          nas.succeed("grep -q 'accepted /volume2/@docker' /run/dryrun/07-docker-netns.log")
+          nas.succeed("systemctl is-active --quiet dryrun-dockerd && systemctl is-active --quiet dryrun-docker-watch")
+          nas.wait_until_succeeds("grep -q 'COW pool1 ' /run/dryrun/07-docker-watch.log", timeout=60)
+
+      with subtest("08 streams the system disk encrypted; the receiving-host check passes"):
+          nas.succeed("age-keygen -o /root/test-age.key 2>/dev/null")
+          recipient = nas.succeed("age-keygen -y /root/test-age.key").strip()
+          nas.succeed(f"dryrun-08-image-system-disk stream --recipient {recipient} > /tmp/system.img.zst.age")
+          h = {l.split()[1]: l.split()[0] for l in nas.succeed("cat /run/dryrun/08-system-disk.sha256").splitlines()}
+          assert nas.succeed("sha256sum < ${sysDisk}").split()[0] == h["raw"] == h["reread"], h
+          assert nas.succeed("sha256sum < /tmp/system.img.zst.age").split()[0] == h["age"], h
+          out = nas.succeed("age -d -i /root/test-age.key /tmp/system.img.zst.age | zstd -dc | sha256sum")
+          assert out.split()[0] == h["raw"], h
+          for check in ["e2fsck -fn /dev/nvme[0-9]+n1p2: clean", "e2fsck -fn /dev/nvme[0-9]+n1p4: clean",
+                        "fsck.vfat -n /dev/nvme[0-9]+n1p1: clean", "sgdisk -v: the GPT of .* is consistent"]:
+              nas.succeed(f"grep -E '{check}' /run/dryrun/08-image-system-disk.log >/dev/null")
+          out = nas.succeed(
+              "dryrun-verify-image -i /root/test-age.key --hashes /run/dryrun/08-system-disk.sha256 /tmp/system.img.zst.age"
+          )
+          print(out)
+          assert "RESULT: PASS" in out and "checked here: p1 p2 p4" in out, out
 
       with subtest("09 tears down and proves nothing changed"):
           nas.succeed("dryrun-09-teardown >&2")
+          nas.succeed("! systemctl is-active --quiet dryrun-dockerd && ! systemctl is-active --quiet dryrun-docker-watch")
+          nas.succeed("grep -q 'bytes 0\\.\\.[0-9]* (superblock, bitmap) unchanged' /run/dryrun/09-teardown.log")
           nas.succeed("dryrun-test-assert-idle >&2")
           nas.succeed("dryrun-test-assert-no-writes >&2")
           nas.execute("systemctl reboot >&2 &", check_return=False)
@@ -504,19 +623,37 @@ pkgs.testers.runNixOSTest {
           dryrun.wait_for_console_text("dead-man\\(alive\\): no /run/dryrun-alive")
           dryrun.wait_for_shutdown()
 
-      with subtest("dead-man: alive and extend keep it up, the cap reboots without extend"):
+      with subtest("dead-man: a fresh extend file holds the cap, a 2 h old one does not"):
           os.environ["QEMU_KERNEL_PARAMS"] = "dryrun.alive=120s dryrun.cap=150s dryrun.cap_recheck=20s dryrun.cap_grace=5"
           dryrun.start()
           dryrun.wait_for_unit("multi-user.target")
           dryrun.succeed("touch /run/dryrun-alive /run/dryrun-extend")
+          dryrun.wait_until_succeeds(
+              "journalctl -b -u dryrun-deadman-extend | grep 'touched .* the cap holds until' >/dev/null", timeout=30
+          )
           dryrun.succeed("systemctl cat dryrun-deadman-alive.timer | grep -qx 'OnBootSec=120s'")
           # Both triggers must survive the override (an empty On*Sec= resets all of them).
           dryrun.succeed("systemctl show -p TimersMonotonic dryrun-deadman-cap.timer | grep -q 'OnBootUSec.*2min 30s'")
           dryrun.succeed("systemctl show -p TimersMonotonic dryrun-deadman-cap.timer | grep -q 'OnUnitActiveUSec.*20s'")
           dryrun.wait_until_succeeds("journalctl -b -u dryrun-deadman-alive | grep -q 'present, staying up'", timeout=180)
-          dryrun.wait_until_succeeds("journalctl -b -u dryrun-deadman-cap | grep -q 'dryrun-extend present'", timeout=180)
-          dryrun.succeed("rm /run/dryrun-extend")
+          dryrun.wait_until_succeeds("journalctl -b -u dryrun-deadman-cap | grep -q 'staying up until'", timeout=180)
+          # Touched 2 h and 2 min ago: the operator is gone.
+          dryrun.succeed("touch -d @$(($(date +%s) - 7320)) /run/dryrun-extend")
+          dryrun.wait_for_console_text("dead-man\\(cap\\): maximum runtime reached and /run/dryrun-extend expired")
           dryrun.wait_for_console_text("dead-man\\(cap\\): maximum runtime reached, rebooting")
+          dryrun.wait_for_shutdown()
+
+      with subtest("thermal guard: a sensor gone for 10 samples -> wall at once, then reboot"):
+          os.environ["QEMU_KERNEL_PARAMS"] = ""
+          dryrun.start()
+          dryrun.wait_for_unit("multi-user.target")
+          dryrun.succeed("touch /run/dryrun-alive && dryrun-test-fake-sensors 35")
+          dryrun.wait_until_succeeds("grep -qx 'cpu package 45000' /run/dryrun/thermal.status", timeout=60)
+          dryrun.succeed("rm -r \"$(dirname \"$(grep -l coretemp /run/dryrun-test-hwmon/*/name)\")\"")
+          dryrun.wait_until_succeeds(
+              "journalctl -b -u dryrun-thermal-guard | grep 'sensor cpu package MISSING' >/dev/null", timeout=30
+          )
+          dryrun.wait_for_console_text("thermal guard: sensor missing for 10 consecutive samples")
           dryrun.wait_for_shutdown()
 
       with subtest("thermal guard: two hot samples -> reboot"):
