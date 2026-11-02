@@ -27,9 +27,11 @@ Facts: `hosts/nas/README.md`. Image: `default.nix`. VM test: `test.nix`.
   partition: it fsyncs the device as it closes it, and that cache flush passes the flag too.
   The VM test caught this; 08 runs its checks on dm-snapshots, which take the flush in RAM.
 - **Any reboot returns to UGOS.** The firmware boots UGOS from its own NVMe. A reboot
-  happens on `systemctl reboot`, a short press of the power button, the dead-man switches,
-  the thermal guard, a kernel panic (30 s), a boot job stuck for 15 min (initrd or stage 2),
-  and the hardware watchdog (IT87, 10 min).
+  happens on `systemctl reboot`, the dead-man switches, the thermal guard, a kernel panic
+  (30 s), a boot job stuck for 15 min (initrd or stage 2), and the hardware watchdog (IT87,
+  10 min). A short press of the power button reboots too, **if** 06 found a "Power Button"
+  input (UGOS drives the button through its own `ug_gpio_btn`). Otherwise use a long press
+  (hard off), then press once to boot UGOS.
 - **The watchdog does not cover the jump.** UGOS's `it87_wdt` stops the timer at the kexec
   itself. The launcher's `KExecWatchdogUSec` only watches UGOS's own shutdown. The image arms
   the watchdog again from its initrd, a few seconds after its kernel starts. From UGOS's last
@@ -40,8 +42,10 @@ Facts: `hosts/nas/README.md`. Image: `default.nix`. VM test: `test.nix`.
   times at launch with `--alive 30min` / `--cap 6h`.
 - Thermal guard: reboots if any HDD is ≥ 50 °C, the NVMe is ≥ 80 °C or the CPU is ≥ 95 °C
   in 2 samples in a row (30 s apart). It also reboots if a sensor it has seen goes missing for
-  10 samples (5 min); a `wall` message goes out as soon as one is missing. UGOS's fan driver
-  is gone after the kexec. The EC most likely keeps the last fan duty.
+  10 samples (5 min); a `wall` message goes out as soon as one is missing. It watches the
+  bay HDDs and both NVMes by by-id name; other disks (the USB backup disk, 00's scsi_debug
+  test disk) neither count nor go missing. UGOS's fan driver is gone after the kexec. The EC
+  most likely keeps the last fan duty.
 - sshd answers on IPv4 from 192.168.178.0/24 only. It does not listen on IPv6, because the
   `::155` token can re-open UGOS's Fritz!Box IPv6 pinhole.
 
@@ -54,12 +58,13 @@ cases need a human:
   kernel handover, early boot). The watchdog is not armed there. Hold the power button
   until the box is off, then press it once: UGOS boots as before, because nothing was
   written.
-- **Anything that powers the box off.** A short press of the button now reboots into UGOS,
-  but a thermal critical trip, a long press or an AC loss leaves it off. UGOS's
+- **Anything that powers the box off.** A short press of the button reboots into UGOS if 06
+  found a "Power Button" input; otherwise use a long press (hard off) and press again to
+  boot UGOS. A thermal critical trip, a long press or an AC loss leaves the box off. UGOS's
   `/proc/it86/startup` is "power off", so it stays off after AC returns. Press the button.
 - **An operator who vanished while `/run/dryrun-extend` is fresh.** The image then holds the
-  box for up to 2 h after the last touch. Whoever is at the box can short-press the button
-  to return to UGOS sooner.
+  box for up to 2 h after the last touch. Whoever is at the box can return to UGOS sooner: a
+  short press if 06 found a "Power Button" input, otherwise a long press and a press again.
 
 ## Expected downtime
 
@@ -149,7 +154,7 @@ A bare `systemctl reboot` is safe too: the disks are read-only whatever state yo
 | `dryrun-05b-qgroups` | quotas are on and inconsistent on both pools. On the rw COW overlays (pool2, then pool1 if its COW is < 50 % used) it records `btrfs qgroup show`, times `btrfs quota disable`, and records the kernel log and COW growth. That is the cutover's step, rehearsed. A pool whose qgroup status says RESCAN is skipped, because a rw mount alone would resume the rescan. Never run `quota rescan` | a FAIL here is information for the cutover, not a reason to abort |
 | `dryrun-05c-ownership` | starts the background inventory (unit `dryrun-inventory`, read-only). Per tree (`@home`, Paperless, Projects, Resources, Games, Unsorted, docker, Archive, then Media), one after the other, 30 min each, 2 h in total, it finds everything owned by uid 0 or not `u+rw` and writes `/run/dryrun/05c/<tree>.txt.zst`. It also records the real `stat` of the share roots (as 05 saw them before its rw test), both homes, `~/projects`, `~/.config`, `~/.config/systemd/user`, `~/documents`, `~/.ssh`, `Paperless/consume`, every `#recycle`, plus `getfattr` of both homes. Run it again for progress; once done it prints counts per (uid:gid, mode) and per first-level directory (`05c-summary.txt`). No `-xdev`: every btrfs subvolume has its own st_dev, and `-xdev` would skip `@home/jonaa` and `@home/ingo`. 07 refuses to start and 09 stops it while it runs | a timed-out tree is marked `timeout` (incomplete list). Re-run with `--restart` to redo everything |
 | `dryrun-08-image-system-disk stream` | **before 06.** The UGOS system NVMe (119 GiB, ~85 GB used) through `zstd -T0 -3` and `age` (Jona's key), ~25–60 GB, pulled from surface. The NAS hashes the raw, zst and age streams, reads the source a second time (must hash the same), and checks its GPT (`sgdisk -v`) and every ext4/vfat partition read-only (`e2fsck -fn`, `fsck.vfat -n`, each on a dm-snapshot of the partition) | see "Step 08" below; no phase 4 without it |
-| `dryrun-06-hw-checks` | `lan0` (the cabled AQC113, by MAC; `lan1` stays unconfigured) link and speed, the `::155` address, VAAPI via iHD, SMART, sensors, UPS on USB, watchdog, I2C adapter list (no address probed). Last, it checks that `modinfo -n it87` is the frankcrawford build in `updates/` (not the in-tree `it87.ko.xz`), loads it (plain, then `ignore_resource_conflict=1`) and records fan/pwm values without writing them. It loads it87 only once 08 has passed, since that load can reset the box | an unexpected reset right after the it87 log line means the ACPI race happened; UGOS comes back by itself |
+| `dryrun-06-hw-checks` | `lan0` (the cabled AQC113, by MAC; `lan1` stays unconfigured) link and speed, the `::155` address, VAAPI via iHD, SMART, sensors, UPS on USB, watchdog, whether NixOS sees a "Power Button" input (decides short vs. long press, above), I2C adapter list (no address probed). Last, it checks that `modinfo -n it87` is the frankcrawford build in `updates/` (not the in-tree `it87.ko.xz`), loads it (plain, then `ignore_resource_conflict=1`) and records fan/pwm values without writing them. It loads it87 only once 08 has passed, since that load can reset the box | an unexpected reset right after the it87 log line means the ACPI race happened; UGOS comes back by itself |
 | 06b (optional, by hand) | the PWM write test below, only after 06 and only with the thermal guard running | |
 | `dryrun-07-docker-netns` (optional) | dockerd ≥ 29 on `/volume2/@docker` in a network namespace with only loopback. It refuses privileged containers, CapAdd SYS_ADMIN/SYS_RAWIO/ALL (SYS_MODULE only for tailscale), devices other than `/dev/dri` and `/dev/net/tun`, and binds of `/`, `/dev`, `/sys`, `/proc`; `--skip-refused` keeps those stopped instead. The watch unit `dryrun-docker-watch` stops dockerd at 70 % COW or < 2 GiB RAM for as long as it runs, `--keep-running` included. Watch whether the 26.1 data-root is accepted and which containers start | VPN, tailscale, ddns, DNS: expected to fail (no network). Anything else is a finding |
 | `dryrun-09-teardown` | stops dockerd, its watch and the checks, unmounts, removes the pool overlays, origin regions and PV areas unchanged, LVs off, md stopped, member overlays removed, no dm device left, then every member's md metadata re-read (O_DIRECT, page cache dropped) and byte-identical to before 01, write counters still 0 (printed even if 09 stops early) | a CHANGED line must never happen: keep the session, copy `/run/dryrun/*` off, tell Jona before rebooting |

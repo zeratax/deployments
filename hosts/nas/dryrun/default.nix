@@ -21,8 +21,9 @@
 #  5. Escape hatches: hardware watchdog (armed again from the initrd: UGOS's it87_wdt stops it
 #     at the kexec, so the jump itself and early boot are not covered), job timeouts on the
 #     boot targets, dead-man timers, thermal guard (heat and lost sensors), panic=30, and the
-#     power button (a short press reboots into UGOS). Anything that powers the box off, or a
-#     hang before the initrd arms the watchdog, needs a human at the box (RUNBOOK).
+#     power button (a short press reboots into UGOS, if NixOS sees the button at all: step 06
+#     checks). Anything that powers the box off, or a hang before the initrd arms the
+#     watchdog, needs a human at the box (RUNBOOK).
 {
   config,
   lib,
@@ -527,7 +528,8 @@ in
       iptables -A nixos-fw -i ${facts.nic.name} -s ${facts.nic.lan} -p tcp --dport 22 -j nixos-fw-accept
     '';
     # A short press of the power button returns to UGOS (logind's default would power off,
-    # and the box then stays off until someone presses it again).
+    # and the box then stays off until someone presses it again). Only if the kernel offers a
+    # "Power Button" input: UGOS reads the button through its own ug_gpio_btn; 06 checks.
     services.logind.settings.Login.HandlePowerKey = "reboot";
     users.mutableUsers = false;
     users.users.root = {

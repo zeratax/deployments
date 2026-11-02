@@ -8,30 +8,56 @@
 # sensor ever seen is remembered (DR_THERMAL_SENSORS, kept across restarts of this unit); one
 # that is missing gets a wall message at once and a reboot after DR_THERMAL_MISSING_SAMPLES
 # consecutive misses. A disk in standby (smartctl) counts as present: it is not heating.
-# Writes the latest sample to DR_THERMAL_STATE ("<class> <device> <milli-°C>|standby").
+# Disks are keyed by their DR_DISKS by-id name, not the kernel's sdX/nvmeXnY (which changes
+# when a disk re-enumerates), and every disk outside DR_DISKS is ignored in both the drivetemp
+# and the smartctl branch: 00's scsi_debug self-test disk, a USB stick, the USB backup disk.
+# Writes the latest sample to DR_THERMAL_STATE ("<class> <by-id> <milli-°C>|standby").
 set -euo pipefail
 shopt -s nullglob
 : "${DR_FACTS:=/etc/dryrun/facts.env}"
 # shellcheck source=/dev/null
 . "$DR_FACTS"
 
+trim() {
+	local s=$1
+	s=${s#"${s%%[![:space:]]*}"}
+	printf '%s' "${s%"${s##*[![:space:]]}"}"
+}
+# Kernel name -> by-id, and NVMe controller serial -> by-id, for the disks of DR_DISKS only.
+declare -A byid_of=() nvme_by_serial=()
+map_disks() {
+	local id dev s
+	byid_of=() nvme_by_serial=()
+	for id in "${DR_DISKS[@]}"; do
+		dev=$(readlink -f "/dev/disk/by-id/$id" 2>/dev/null) || continue
+		[[ -b $dev ]] || continue
+		byid_of[${dev##*/}]=$id
+		if [[ $id == nvme-* ]]; then
+			s=$(udevadm info -q property -n "$dev" 2>/dev/null | sed -n 's/^ID_SERIAL_SHORT=//p')
+			if [[ -n $s ]]; then nvme_by_serial[$(trim "$s")]=$id; fi
+		fi
+	done
+}
+
 sample() {
-	local h name dev b lbl t seen=" " d out rc
+	local h name id b lbl t covered=" " out rc
+	map_disks
 	for h in "$DR_HWMON_ROOT"/hwmon*; do
 		name=$(cat "$h/name" 2>/dev/null) || continue
 		case $name in
 		drivetemp)
-			dev=${h##*/}
-			for b in "$h"/device/block/*; do dev=${b##*/}; done
+			id=
+			for b in "$h"/device/block/*; do id=${byid_of[${b##*/}]:-}; done
+			[[ -n $id ]] || continue # not a DR_DISKS disk
 			t=$(cat "$h/temp1_input" 2>/dev/null) || continue
-			printf 'hdd %s %s\n' "$dev" "$t"
-			seen+="$dev "
+			printf 'hdd %s %s\n' "$id" "$t"
+			covered+="$id "
 			;;
-		nvme)
-			dev=${h##*/}
-			[[ -e $h/device ]] && dev=$(basename "$(readlink -f "$h/device")")
+		nvme) # the hwmon hangs off the controller; its serial names the disk
+			id=${nvme_by_serial[$(trim "$(cat "$h/device/serial" 2>/dev/null || true)")]:-}
+			[[ -n $id ]] || continue
 			t=$(cat "$h/temp1_input" 2>/dev/null) || continue
-			printf 'nvme %s %s\n' "$dev" "$t"
+			printf 'nvme %s %s\n' "$id" "$t"
 			;;
 		coretemp)
 			for lbl in "$h"/temp*_label; do
@@ -43,19 +69,17 @@ sample() {
 			;;
 		esac
 	done
-	# Rotating disks drivetemp does not cover (USB bridges): ask SMART, without spinning them up.
+	# DR_DISKS HDDs that drivetemp does not cover: ask SMART, without spinning them up.
 	# "-n standby,3": exit 3 means the disk sleeps (smartctl(8) suggests 3 as the unique status).
-	for d in /sys/block/sd*; do
-		dev=${d##*/}
-		[[ $(cat "$d/queue/rotational" 2>/dev/null) == 1 && $seen != *" $dev "* ]] || continue
-		[[ $(cat "$d/device/model" 2>/dev/null) == scsi_debug* ]] && continue
-		out=$(smartctl -n standby,3 -A -j "/dev/$dev" 2>/dev/null) && rc=0 || rc=$?
+	for id in "${DR_DISKS[@]}"; do
+		[[ $id == ata-* && $covered != *" $id "* && -b /dev/disk/by-id/$id ]] || continue
+		out=$(smartctl -n standby,3 -A -j "/dev/disk/by-id/$id" 2>/dev/null) && rc=0 || rc=$?
 		if ((rc == 3)); then
-			printf 'hdd %s standby\n' "$dev"
+			printf 'hdd %s standby\n' "$id"
 			continue
 		fi
 		t=$(jq -r '.temperature.current // empty' <<<"$out" 2>/dev/null || true)
-		[[ $t =~ ^[0-9]+$ ]] && printf 'hdd %s %s\n' "$dev" $((t * 1000))
+		[[ $t =~ ^[0-9]+$ ]] && printf 'hdd %s %s\n' "$id" $((t * 1000))
 	done
 	return 0
 }

@@ -167,8 +167,9 @@ cat <<EOF
     from the LAN (CA certificate with principal jonaa, or surface's key); every disk read-only
  4. ssh in and   touch /run/dryrun-alive   or it reboots into UGOS
     $alive after boot; hard cap $cap after boot, unless /run/dryrun-extend was touched < 2 h ago
- 5. any reboot (systemctl reboot, dead-man, thermal guard, watchdog, panic, a short press of
-    the power button) returns to UGOS; a power-off stays off until someone presses the button
+ 5. any reboot (systemctl reboot, dead-man, thermal guard, watchdog, panic) returns to UGOS;
+    so does a short press of the power button IF step 06 finds a "Power Button" input (else:
+    long press = hard off, then press once); a power-off stays off until someone presses it
  kernel  $(stat -L -c %s bzImage) bytes, initrd $(stat -L -c %s initrd) bytes
  cmdline $cmdline
 EOF

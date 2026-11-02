@@ -263,8 +263,10 @@ let
         echo $((hdd * 1000)) >"$root/hwmon$i/temp1_input"
         i=$((i + 1))
       done
-      mkdir -p "$root/hwmon$i" "$root/hwmon$((i + 1))"
+      # Like the real nvme hwmon: under the controller, whose serial names the disk.
+      mkdir -p "$root/hwmon$i/device" "$root/hwmon$((i + 1))"
       echo nvme >"$root/hwmon$i/name"
+      echo '${facts.systemNvme.serial}  ' >"$root/hwmon$i/device/serial"
       echo 41000 >"$root/hwmon$i/temp1_input"
       echo coretemp >"$root/hwmon$((i + 1))/name"
       echo "Package id 0" >"$root/hwmon$((i + 1))/temp1_label"
@@ -320,6 +322,8 @@ let
       mk ggg wireguard linuxserver/wireguard '{"CapAdd": ["NET_ADMIN", "SYS_MODULE"]}'
       mk hhh rootfs busybox '{"Binds": ["/:/host"]}'
       mk iii everything alpine '{"CapAdd": ["ALL"]}'
+      mk jjj blockrule alpine '{"DeviceCgroupRules": ["b 8:* rmw"]}'
+      mk kkk immich-machine-learning ghcr.io/immich-app/immich-machine-learning '{"DeviceCgroupRules": ["c 189:* rmw"]}'
     '';
   };
 
@@ -579,9 +583,10 @@ pkgs.testers.runNixOSTest {
           nas.succeed("dryrun-test-fake-containers /tmp/fake-containers")
           out = nas.succeed("dryrun-07-docker-netns --audit-only /tmp/fake-containers 2>&1")
           refused = {l.split("refused: ")[1].split()[0] for l in out.splitlines() if "refused: " in l}
-          assert refused == {"ccc", "ddd", "eee", "fff", "ggg", "hhh", "iii"}, refused
+          assert refused == {"ccc", "ddd", "eee", "fff", "ggg", "hhh", "iii", "jjj"}, refused
           for why in ["privileged", "cap-add SYS_RAWIO; device /dev/sda", "cap-add SYS_ADMIN; bind /proc; bind /sys/",
-                      "bind /dev", "cap-add SYS_MODULE (tailscale only)", "bind /", "cap-add ALL"]:
+                      "bind /dev", "cap-add SYS_MODULE (tailscale only)", "bind /", "cap-add ALL",
+                      "device-cgroup-rule b 8:* rmw"]:
               assert why in out, why
           nas.succeed("dryrun-07-docker-netns --minutes 0 --keep-running >&2")
           nas.succeed("grep -q 'accepted /volume2/@docker' /run/dryrun/07-docker-netns.log")
@@ -643,12 +648,33 @@ pkgs.testers.runNixOSTest {
           dryrun.wait_for_console_text("dead-man\\(cap\\): maximum runtime reached, rebooting")
           dryrun.wait_for_shutdown()
 
-      with subtest("thermal guard: a sensor gone for 10 samples -> wall at once, then reboot"):
+      with subtest("thermal guard: disks outside DR_DISKS never count; a lost sensor reboots"):
           os.environ["QEMU_KERNEL_PARAMS"] = ""
           dryrun.start()
           dryrun.wait_for_unit("multi-user.target")
           dryrun.succeed("touch /run/dryrun-alive && dryrun-test-fake-sensors 35")
           dryrun.wait_until_succeeds("grep -qx 'cpu package 45000' /run/dryrun/thermal.status", timeout=60)
+          dryrun.wait_until_succeeds("grep -q '^nvme ${facts.nvmeId facts.systemNvme} 41000$' /run/dryrun/thermal.status", timeout=30)
+          for disk in [${lib.concatMapStringsSep ", " (i: ''"${i}"'') hddIds}]:
+              dryrun.succeed(f"grep -q '^hdd {disk} 35000$' /run/dryrun/thermal.status")  # keyed by by-id
+          # A disk outside DR_DISKS (scsi_debug, as in 00's self-test), with a drivetemp sensor of
+          # its own, comes and goes: no sensor registers, none goes missing.
+          known = dryrun.succeed("sort /run/dryrun/thermal.sensors")
+          since = dryrun.succeed("date +%s").strip()
+          dryrun.succeed(
+              "modprobe scsi_debug dev_size_mb=16 && udevadm settle"
+              " && sd=$(basename $(dirname $(dirname $(grep -l scsi_debug /sys/block/sd*/device/model))))"
+              " && mkdir -p /run/dryrun-test-hwmon/hwmon9/device/block/$sd"
+              " && echo drivetemp > /run/dryrun-test-hwmon/hwmon9/name"
+              " && echo 40000 > /run/dryrun-test-hwmon/hwmon9/temp1_input && sleep 9"
+          )
+          dryrun.succeed(
+              "rm -r /run/dryrun-test-hwmon/hwmon9"
+              " && for d in /sys/block/sd*; do if grep -q scsi_debug $d/device/model; then echo 1 > $d/device/delete; fi; done"
+              " && udevadm settle && for i in 1 2 3 4 5; do modprobe -r scsi_debug && break; sleep 1; done && sleep 9"
+          )
+          assert dryrun.succeed("sort /run/dryrun/thermal.sensors") == known, known
+          dryrun.fail(f"journalctl -b -u dryrun-thermal-guard --since @{since} | grep -E 'new sensor|MISSING'")
           dryrun.succeed("rm -r \"$(dirname \"$(grep -l coretemp /run/dryrun-test-hwmon/*/name)\")\"")
           dryrun.wait_until_succeeds(
               "journalctl -b -u dryrun-thermal-guard | grep 'sensor cpu package MISSING' >/dev/null", timeout=30

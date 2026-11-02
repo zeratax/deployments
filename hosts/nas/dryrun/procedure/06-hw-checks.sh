@@ -75,6 +75,18 @@ done >"$out/watchdog.txt"
 info "watchdog0: $(cat "$out/watchdog.txt")"
 info "systemd: $(systemctl show -p WatchdogDevice -p RuntimeWatchdogUSec -p RebootWatchdogUSec -p WatchdogLastPingTimestamp | tr '\n' ' ')"
 
+# --- power button: UGOS reads it through its own ug_gpio_btn driver; does NixOS see one? ----
+names=(/sys/class/input/*/name)
+pb=()
+for f in "${names[@]}"; do
+	if [[ $(cat "$f" 2>/dev/null) == "Power Button" ]]; then pb+=("${f%/name}"); fi
+done
+if ((${#pb[@]} > 0)); then
+	pass "power button input present (${pb[*]}): a short press reboots into UGOS (logind HandlePowerKey=reboot)"
+else
+	warn "no 'Power Button' input: a short press does nothing here; use a long press (hard off), then press once to boot UGOS"
+fi
+
 # --- LEDs: list I2C adapters only (the HT32F52231 MCU sits at 0x3a on "SMBus I801 adapter") --
 modprobe i2c-dev 2>/dev/null || true
 i2cdetect -l >"$out/i2c-adapters.txt" 2>&1 || true

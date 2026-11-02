@@ -117,9 +117,9 @@ if [[ -r $DR_THERMAL_STATE ]]; then
 	((age < 3 * DR_THERMAL_INTERVAL + 10)) && pass "thermal guard sampled ${age}s ago" ||
 		fail "thermal guard state is ${age}s old"
 	for id in "${DR_MD1_MEMBERS[@]}"; do
-		disk=$(readlink -f "$(byid "${id%-part*}")")
-		grep -q "^hdd ${disk##*/} " "$DR_THERMAL_STATE" && pass "thermal guard reads ${disk##*/} ($id)" ||
-			fail "thermal guard has no temperature for ${disk##*/} ($id), it would not notice it overheating"
+		disk=${id%-part*} # the guard keys disks by their by-id name
+		grep -q "^hdd $disk " "$DR_THERMAL_STATE" && pass "thermal guard reads $disk" ||
+			fail "thermal guard has no temperature for $disk, it would not notice it overheating"
 	done
 else
 	fail "no thermal guard state yet ($DR_THERMAL_STATE)"

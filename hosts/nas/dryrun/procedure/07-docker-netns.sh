@@ -9,9 +9,12 @@
 # First every container's hostconfig.json is audited. Refused: privileged; CapAdd SYS_ADMIN,
 # SYS_RAWIO or ALL (SYS_MODULE only for tailscale); devices other than /dev/dri and
 # /dev/net/tun; binds of /, /dev, /sys or /proc or anything below them (the two devices
-# aside). Each of those reaches the host's disks or kernel past the namespace and the
-# read-only flags. With refused containers the step stops, unless --skip-refused: then their
-# restart policy is set to "no" in the COW copy, so dockerd leaves them stopped.
+# aside); and any block-device cgroup rule ("b ..."), which with docker's default CAP_MKNOD
+# lets a container make device nodes for the host's disks. Character-device rules are not
+# audited: today only immich-machine-learning has one ("c 189:*", USB). Each of those reaches
+# the host's disks or kernel past the namespace and the read-only flags. With refused
+# containers the step stops, unless --skip-refused: then their restart policy is set to "no"
+# in the COW copy, so dockerd leaves them stopped.
 #
 # The watch unit dryrun-docker-watch (bound to dryrun-dockerd) checks the COW fill and free
 # RAM every 15 s for as long as dockerd runs, --keep-running included, and stops dockerd
@@ -50,6 +53,7 @@ audit() { # <containers dir>
 			    (($h.CapAdd // [])[] | norm | select(. == "SYS_MODULE" and ($tailscale | not))
 			      | "cap-add SYS_MODULE (tailscale only)"),
 			    (($h.Devices // [])[] | .PathOnHost // "?" | select(dev_ok | not) | "device " + .),
+			    (($h.DeviceCgroupRules // [])[] | select(test("^\\s*b")) | "device-cgroup-rule " + .),
 			    (($h.Binds // [])[] | split(":")[0] | select(startswith("/")) | select(bind_bad) | "bind " + .),
 			    (($h.Mounts // [])[] | select(.Type == "bind") | .Source // "?" | select(bind_bad) | "bind " + .)
 			  ] as $why
