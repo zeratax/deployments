@@ -21,11 +21,12 @@ modules it is about, not the whole `nas` configuration; the full system is only 
 | `fans` | Python unit tests, no VM: the UGOS curves, floor, ramping and the safety net (fancurve.py); the daemon against a fake sysfs (fanctl.py): takeover of `pwmN_enable`, the IT8613E's 0-at-255 read-back, fail-safe on any error, sd_notify, and the fail-safe pushes (once per episode, at most one an hour across restarts, never for heat, never blocking). |
 | `notify` | notify.nix end to end: `nas-notify` returns at once and its push still arrives after Home Assistant was unreachable for 10 s; the message arrives as sent (`$`, `%`); the token is in no command line, environment or journal. And the real fans.nix daemon in its sandbox (no capabilities, AF_UNIX only, `IPAddressDeny=any`): a VM has no IT8613E, so it pushes "no it87 hwmon device" once, and a restarted daemon keeps the hour. |
 | `dryrun` | The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on RAM COW overlays, NIC naming, watchdog arming, dead-man and thermal-guard reboots. |
+| `installer` | The phase-4 cutover (`installer/`, its RUNBOOK) on the same replica, with a UGOS stand-in booted through OVMF and a "surface" VM on its LAN segment. The launcher packs the stand-in's host keys and smbpasswd into the initrd (none left in /dev/shm); surface reaches the installer with StrictHostKeyChecking. Three cycles: 00–04 then the rollback before 05; 00–05 (tree and closure from surface, `--check` with the EFI write test, wrong tokens refused, `--image-verified` from verify-image's `VERIFIED` line) then the rollback with the image streamed from surface; 00–06 and the first boot. Proves: only the md member partitions are ever writable before 05 (EPERM elsewhere, udev change events do not undo the allowlist); pool2 is cleared and checked before pool1; restic samples match; quotas off; the hold (no dead-man or thermal reboot after 03, fans to 255; set again by 02 in the rescue boot); 04's roots, mode-000 Media libraries, normalization with the NAS config's list, `chmod u+rwX` of `~/projects`, every share's nas-smb-guard accepting, the records in root-only directories; 05's fresh-filesystem checks and the rescue entry as the preferred boot entry before nixos-install; 01 refusing a disk 05 started on; the rollback re-flagging the pools before it writes the image, and a second run needing no image; after each rollback the UGACL bit on both pools and an owner/mode/type listing of every entry identical to the provisioned one; after the image rollback the system disk byte-identical and the boot order as before; after all cycles the USB disk byte-identical and every data disk byte-identical outside its md member partition. Then the installed system boots by UEFI from the system NVMe (systemd-boot, the entry bootctl made): health gate, the rescue preference dropped, the carried-over host key, sops-nix decrypting with it, pools, the smbpasswd import and every share over SMB (a former mode-000 library too), user units from /etc, `::155`, docker, `nas-cutover-first-boot` PASS with its push; a first boot that dies early lands in the rescue installer; `--finalize`. |
 
 ## What none of them can prove
 
 The VMs have virtio disks and NICs and no UGREEN hardware, so the dry run (`hosts/nas/dryrun`,
-its RUNBOOK) and the cutover have to show:
+its RUNBOOK) and the cutover (`hosts/nas/installer`, its RUNBOOK) have to show:
 
 - **Fans:** that the out-of-tree `it87` binds the real IT8613E (`modinfo -n it87`), the channel map
   (pwm2 CPU, pwm3/pwm4 bays), real RPMs, and that the curves keep the disks cool under load. Also
@@ -39,6 +40,11 @@ its RUNBOOK) and the cutover have to show:
 - **IT87 watchdog:** `it87_wdt` as `watchdog0`, pinged by systemd, and the reboot on a hang.
 - **The real 38 TB pools:** the UGACL clear on the real superblocks, mount time on 31 TiB, the real
   modes and owners after the clear, the md bitmap and a real degraded array.
+- **The cutover's firmware side:** EFI variables after UGOS's kexec (the test's stand-in is
+  OVMF; 00 reads them and 05 writes a scratch one first), the real firmware honouring the "Linux
+  Boot Manager" entry, the boot menu, a reset inside the two windows in which nothing boots (05's
+  first minute, the rollback's image restore), and how UGOS would treat pools whose bit was
+  cleared (the installer's hold keeps it from finding out).
 - **UGREEN quota trees** (objectids 208/209): stock btrfs mounting with them, and `balance`
   (untested anywhere, avoid it).
 - **The rest of the real world:** docker 26.1.0 on UGOS's system containerd (the test uses docker

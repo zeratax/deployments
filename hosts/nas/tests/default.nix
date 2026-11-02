@@ -20,4 +20,7 @@
   # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on
   # RAM COW overlays, NIC naming, watchdog arming, dead-man and thermal-guard reboots.
   dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };
+  # The cutover installer on the same replica: 00-06, both rollbacks (before 05, and with the
+  # system-disk image), the first boot of the installed system by UEFI, the rescue entry.
+  installer = import ../installer/test.nix { inherit pkgs inputs; };
 }
