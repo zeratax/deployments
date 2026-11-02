@@ -1,17 +1,14 @@
 # NixOS VM test for the ported restic backup. Runs the real units and scripts of ./default.nix
 # against a tiny fake NAS (the production absolute paths, on tmpfs "pools"), a local repo on a
 # labelled disk standing in for the USB drive, a fake `docker`, and a local sshd standing in for the
-# Hetzner Storage Box (the offsite script's host name and port 23, resolved to localhost).
+# Hetzner Storage Box (the offsite script's host name and port 23, resolved to localhost). Failed and
+# refused runs are pushed to (a fake) Home Assistant through notify.nix.
 #
-# Build alone:  nix build --impure --expr '
-#   let flake = builtins.getFlake "path:${toString ./.}";   # from the repo root
-#       pkgs = import flake.inputs.nixpkgs-unstable { system = "x86_64-linux"; config.allowUnfree = true; };
-#   in import ./hosts/nas/backup/test.nix { inherit pkgs; inputs = flake.inputs; }'
-# Wire into checks: `backup = import ../backup/test.nix { inherit pkgs inputs; };` in tests/default.nix.
+# checks.x86_64-linux.restic-backup (tests/default.nix):
+#   nix build path:.#checks.x86_64-linux.restic-backup -L
 {
   pkgs,
-  # Uniform with the other tests (hosts/nas/tests); nothing here needs the flake inputs.
-  inputs ? null,
+  inputs, # sops-nix, for notify.nix (tests/fake-ha.nix)
 }:
 let
   # backup.sh only runs `docker exec <container> pg_dumpall -U <user>`. jellystat-db is "missing" on
@@ -30,7 +27,10 @@ pkgs.testers.runNixOSTest {
   nodes.machine =
     { pkgs, ... }:
     {
-      imports = [ ./default.nix ];
+      imports = [
+        ./default.nix
+        (import ../tests/fake-ha.nix { inherit inputs; })
+      ];
 
       virtualisation.docker.package = fakeDocker; # not enabled: only the CLI the script picks up
       virtualisation.emptyDiskImages = [ 512 ]; # /dev/vdb = the "USB disk"

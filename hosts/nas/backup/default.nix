@@ -5,8 +5,9 @@
 #
 # Secrets stay where they are on pool2 and are only referenced by path:
 #   /volume2/docker/restic/{backup.key,hetzner_ed25519,restic.env}
-# Not ported on purpose: offsite-rsync.sh (dead approach), btrfs-scrub (storage.nix uses
-# services.btrfs.autoScrub). offsite-prune.sh is a manual command, there is no timer for it.
+# Not ported here: offsite-rsync.sh (dead approach), btrfs-scrub (storage.nix has its own
+# btrfs-scrub.service/.timer under UGOS's name). offsite-prune.sh is a manual command, there is
+# no timer for it. A failed or refused run (pool not mounted) is pushed to Jona (notify.nix).
 {
   config,
   pkgs,
@@ -41,6 +42,9 @@ let
   guard = paths: {
     requisite = map mountUnit paths;
     unitConfig.AssertPathIsMountPoint = paths;
+    # Also runs for a start refused by the Requisite= above ("did not run"): a skipped night is
+    # news too. backup.sh's own soft cases (USB disk absent, a deferral) still exit 0.
+    onFailure = [ config.nas.notify.onFailure ];
   };
 
   # What restic.env sets on UGOS, repeated so the units are self-describing. The EnvironmentFile
@@ -55,6 +59,8 @@ let
   };
 in
 {
+  imports = [ ../notify.nix ];
+
   environment.systemPackages = [
     pkgs.restic # restores / ad-hoc repo inspection (the old ~/.nix-profile one died with the old /nix)
     scripts.restic-offsite-prune # manual: `sudo restic-offsite-prune`

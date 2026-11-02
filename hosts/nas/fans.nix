@@ -27,6 +27,11 @@
 # Fail-safe: every error, missing sensor or exit ends in full speed (255) on all channels;
 # systemd restarts the daemon, kills it if the loop hangs (WatchdogSec) and ExecStopPost forces
 # full speed again. The duty never goes below 70/255, so no fan can stop.
+#
+# Alerts: going to fail-safe because a sensor or the driver failed (or finding no it87 device)
+# is pushed through nas-notify (notify.nix), once per episode and at most once an hour, also
+# across daemon restarts. Curve changes and the heat safety net are never pushed. The push runs
+# in the background; it can neither block nor break the control loop.
 {
   config,
   lib,
@@ -44,6 +49,8 @@ let
   script = "${fanctl}/lib/nas-fanctl/fanctl.py";
 in
 {
+  imports = [ ./notify.nix ];
+
   options.nas.fans.enable = lib.mkOption {
     type = lib.types.bool;
     default = true;
@@ -83,7 +90,16 @@ in
         WatchdogSec = "120s";
         TimeoutStopSec = "20s";
 
-        # It only touches sysfs (writable under ProtectSystem=strict) and needs no network.
+        # Fail-safe alerts (fanctl.py: Alerter). The stamp (time of the last push) lives in
+        # /run, kept across restarts, so a restart loop cannot push every 5 s.
+        Environment = [
+          "NAS_NOTIFY=${config.nas.notify.command}"
+          "NAS_FANS_ALERT_STAMP=/run/nas-fans/last-alert"
+        ];
+        RuntimeDirectory = "nas-fans";
+        RuntimeDirectoryPreserve = "yes";
+
+        # It only touches sysfs (writable under ProtectSystem=strict) and /run/nas-fans.
         NoNewPrivileges = true;
         PrivateTmp = true;
         PrivateDevices = true;
@@ -91,7 +107,14 @@ in
         ProtectSystem = "strict";
         ProtectKernelModules = true;
         ProtectControlGroups = true;
-        RestrictAddressFamilies = "AF_UNIX"; # sd_notify
+        # AF_UNIX: sd_notify. The rest only for nas-notify's curl to Home Assistant (a child
+        # inherits these limits); the daemon itself opens no network socket.
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+          "AF_INET6"
+          "AF_NETLINK"
+        ];
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
         SystemCallFilter = [ "@system-service" ];

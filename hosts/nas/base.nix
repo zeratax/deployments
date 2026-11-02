@@ -8,12 +8,17 @@
   ...
 }:
 let
-  # smartd runs this (-M exec) when a disk needs attention. Journal only for now; this is where
-  # a real notification (ntfy, mail) goes later. Find the entries with:
-  #   journalctl -p crit -t smartd-notify
+  # smartd runs this (-M exec) when a disk needs attention, and waits for it. It only does so for
+  # a problem (health check failing, pending/uncorrectable sectors, a growing error log, a disk it
+  # can no longer open, ...) or an explicit `-M test`, once per problem and disk (the -M once
+  # default), so every call is worth a push: to the journal (`journalctl -p crit -t smartd-notify`)
+  # and to Jona's phone. DEVICEINFO carries model and serial, the only stable name of a bay here.
+  # nas-notify never fails and gives up after a few seconds, so smartd is never held up.
   smartdNotify = pkgs.writeShellScript "smartd-notify" ''
-    exec ${pkgs.util-linux}/bin/logger -t smartd-notify -p daemon.crit -- \
-      "$SMARTD_FAILTYPE on $SMARTD_DEVICESTRING: $SMARTD_MESSAGE"
+    msg="$SMARTD_FAILTYPE on $SMARTD_DEVICESTRING''${SMARTD_DEVICEINFO:+ ($SMARTD_DEVICEINFO)}: $SMARTD_MESSAGE"
+    ${pkgs.util-linux}/bin/logger -t smartd-notify -p daemon.crit -- "$msg" || true
+    ${config.nas.notify.command} "NAS SMART: $SMARTD_FAILTYPE" "$msg" || true
+    exit 0
   '';
 
   # The gate a freshly installed generation must pass before systemd-boot stops counting its
@@ -55,6 +60,8 @@ let
   '';
 in
 {
+  imports = [ ./notify.nix ]; # smartd's alerts
+
   # ── Locale ──────────────────────────────────────────────────────────────────────────────────
   time.timeZone = "Europe/Berlin";
   i18n.defaultLocale = "en_US.UTF-8";
@@ -123,8 +130,9 @@ in
   # generation that is known to work, never in a prompt nobody sees.
   #
   # Stage 2: a failed mount must not drop to a root-password prompt on the console; keep
-  # booting, so sshd comes up and the fault can be fixed remotely. (Data mounts are nofail +
-  # RequiresMountsFor= on their consumers, see storage.nix.)
+  # booting, so sshd comes up and the fault can be fixed remotely. (The pools hang off
+  # nas-pools.target, not local-fs.target, and their consumers have Requisite+After on them,
+  # never RequiresMountsFor=; see storage.nix.)
   systemd.enableEmergencyMode = false;
   # Kernel panic: reboot after 10 s (a hang is the hardware watchdog's job, hardware.nix).
   boot.kernelParams = [ "panic=10" ];
@@ -164,7 +172,7 @@ in
   services.smartd = {
     enable = true;
     autodetect = true;
-    # Replace the module's own wall/mail notifier with the journal one above.
+    # Replace the module's own wall/mail notifier with the journal + push one above.
     notifications = {
       mail.enable = false;
       wall.enable = false;

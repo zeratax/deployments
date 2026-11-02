@@ -258,8 +258,9 @@ in
           "x-systemd.device-timeout=2min"
         ];
       };
-      # The restic tier-1 USB disk; may be absent. The backup scripts find it by label/findmnt
-      # and may mount it on demand (RequiresMountsFor=), so it stays a plain nofail mount.
+      # The restic tier-1 USB disk; may be absent. The backup units are only ordered after it,
+      # and backup.sh finds it by label/findmnt and mounts it itself if it is not mounted, so it
+      # stays a plain nofail mount.
       "/mnt/tier1-backup" = {
         device = "/dev/disk/by-label/tier1-backup";
         fsType = "btrfs";

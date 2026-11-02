@@ -23,6 +23,8 @@ referenced by path only.
   NFS (no exports), libvirt (0 VMs), UGOS appliance daemons.
 - **Backup gap closed before cutover:** Projects, Games/Saves,
   Archive/tm-geoshots, Resources go into restic (USB + Hetzner).
+- **`#recycle`:** emptied 30 days after the delete (by ctime), what UGOS left in
+  the bins 30 days after the cutover (`recycle.nix`).
 
 ## Hard safety rules (for every agent touching this host)
 
@@ -35,8 +37,10 @@ referenced by path only.
    dry run passed and the backups are verified. Before that, only on overlays or
    scratch images.
 4. Nothing may start that writes into `/volume1`/`/volume2`/`/home` unless that
-   pool is actually mounted (`RequiresMountsFor=`). An empty mount point looks
-   like "all media deleted" to Sonarr/Radarr/Jellyfin.
+   pool is actually mounted, and nothing may mount a pool as a side effect:
+   `Requisite=` + `After=` on the mount units, never `RequiresMountsFor=` (which
+   would remount a pool an admin took down on purpose; see `storage.nix`). An
+   empty mount point looks like "all media deleted" to Sonarr/Radarr/Jellyfin.
 
 ## Hardware
 
@@ -45,8 +49,8 @@ referenced by path only.
 | Board | `DXP8800 Plus`, BIOS 5.27 (2024-05-11), UEFI, Secure Boot off |
 | CPU / RAM | i5-1235U (Alder Lake-UP3), 32 GiB |
 | iGPU | `8086:4628` UHD (i915; xe also loaded on UGOS). VAAPI/QSV for Jellyfin, OpenVINO for Immich ML, Vulkan for Ollama |
-| NIC eth0 (used) | AQC113 10G `atlantic`, MAC `6c:1f:f7:a8:7e:40`, PCI `0000:58:00.0` (predictable name `enp88s0`) |
-| NIC eth1 (down) | AQC113 10G, MAC `6c:1f:f7:a8:7e:41`, PCI `0000:57:00.0` |
+| NIC eth0 (used) | AQC113 10G `atlantic`, MAC `6c:1f:f7:a8:7e:40`, PCI `0000:58:00.0` (predictable name `enp88s0`). UGOS name; NixOS calls it `lan0` (`network.nix`) |
+| NIC eth1 (down) | AQC113 10G, MAC `6c:1f:f7:a8:7e:41`, PCI `0000:57:00.0`. NixOS: `lan1` |
 | SATA | 2× ASMedia ASM1164 AHCI |
 | System NVMe | `nvme-YSO128GTLCW-E3C-2_511250701135012045` (119.2 GiB, Phison PS5013-E13). UGOS lives here; the only install target |
 | Data NVMe | `nvme-WD_BLACK_SN850X_4000GB_25444M802582` → p2 = md2 member |
@@ -110,7 +114,7 @@ only, not on the pools). Homes: `/home/jonaa` (0700), `/home/ingo` (`ingo:admin
 
 ## Network
 
-- eth0 DHCP from the Fritz!Box (lease `192.168.178.161`, **not** reserved yet), gw/DNS
+- eth0 (UGOS; `lan0` on NixOS, static) DHCP from the Fritz!Box (lease `192.168.178.161`, **not** reserved yet), gw/DNS
   `192.168.178.1`. IPv6 SLAAC on the Telekom prefix; the Fritz!Box pinhole expects the
   interface-ID **`::155`** (the UGOS `ip token` hook has lapsed: today the token is `::`).
 - hostname `NAS`; Samba netbios `NAS` / alias `nas`; mDNS `nas.local` is used (media-encoder).

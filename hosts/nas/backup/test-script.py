@@ -1,5 +1,6 @@
 # Test script for ./test.nix (NixOS VM test driver; `machine`, `start_all`, `subtest` are globals).
 import json
+import shlex
 import textwrap
 
 PW = "/volume2/docker/restic/backup.key"
@@ -27,6 +28,25 @@ def status() -> dict:
 
 def snapshots() -> list:
     return json.loads(machine.succeed(f"{RESTIC} snapshots --json"))
+
+
+def ha_titles() -> list:
+    """Titles of everything pushed to the fake Home Assistant (tests/fake-ha.nix) so far."""
+    out = machine.succeed("cat /var/lib/fake-ha/requests.jsonl 2>/dev/null || true")
+    return [json.loads(line)["body"]["title"] for line in out.splitlines() if line.strip()]
+
+
+def wait_pushed(title: str, count: int) -> None:
+    """Wait until `count` pushes carry `title` (OnFailure= runs nas-notify@ asynchronously)."""
+    machine.wait_until_succeeds(
+        f'test "$(grep -cF {shlex.quote(title)} /var/lib/fake-ha/requests.jsonl 2>/dev/null)" -ge {count}'
+    )
+    assert ha_titles().count(title) == count, (title, count, ha_titles())
+
+
+FAILED = "NAS: restic-backup.service failed (exit-code)"
+REFUSED = "NAS: restic-backup.service did not run (a unit it needs is down)"
+OFFSITE_REFUSED = "NAS: restic-offsite.service did not run (a unit it needs is down)"
 
 
 def offsite_is_a_long_copy(on: bool) -> None:
@@ -73,6 +93,8 @@ with subtest("units and timers carry the UGOS schedule"):
     assert "Requisite=mnt-tier1" not in s, s
     o = machine.succeed("systemctl cat restic-offsite.service")
     assert "Requisite=volume2.mount\n" in o and "RequiresMountsFor" not in o, o
+    for unit in (s, o):
+        assert "OnFailure=nas-notify@%n.service" in unit, unit
 
 with subtest("no start while a pool is not mounted, and trying does not mount it"):
     machine.succeed("systemctl cat volume1.mount volume2.mount")  # the fstab units exist (noauto)
@@ -83,6 +105,7 @@ with subtest("no start while a pool is not mounted, and trying does not mount it
     machine.fail("mountpoint -q /volume1")
     machine.fail("mountpoint -q /volume2")
     machine.succeed(f"test ! -e {STATUS}")
+    wait_pushed(REFUSED, 1)  # a skipped night is pushed too (OnFailure= runs on a refused start)
 
 with subtest("fake NAS layout on mounted pools"):
     machine.succeed("systemctl start volume1.mount volume2.mount")
@@ -270,6 +293,7 @@ with subtest("a deferral that never resolves goes red after MAX_UNVERIFIED_DAYS"
     st = status()
     assert st["result"] == "failed" and st["days_unverified"] == 10, st
     assert "unverified for 10d" in st["note"], st
+    wait_pushed(FAILED, 1)
 
 with subtest("seed finished: prune+check run again and the clock resets"):
     machine.succeed("systemctl stop fake-seed.service")
@@ -319,6 +343,7 @@ with subtest("a failed group fails the run"):
     assert st["backup_main_rc"] == 0 and st["backup_irreplaceable_rc"] == 1, st
     assert st["backup_rc"] == 1 and st["result"] == "failed", st
     assert "irreplaceable=1" in st["note"], st
+    wait_pushed(FAILED, 2)
 
 print(machine.succeed(f"cat {LOG}"))  # the whole story of this test, for the build log
 print(machine.succeed(f"cat {OFFSITE_LOG}"))
@@ -331,6 +356,11 @@ with subtest("an unmounted pool1 blocks the nightly run without being mounted fo
     assert "dependency" in out.lower(), out
     machine.fail("mountpoint -q /volume1")  # Requisite=: the start attempt did not mount it again
     assert len(snapshots()) == nsnaps
+    # Pushed too. notify.nix titles by the unit's state, which is still "failed" from the subtest
+    # above, so this one reads "failed (exit-code)" again; its log tail ends with the dependency
+    # failure.
+    wait_pushed(FAILED, 3)
+    wait_pushed(REFUSED, 1)
     machine.succeed("systemctl start restic-offsite.service")  # real copy, nothing new to ship
     assert machine.succeed(f"grep -c 'offsite done OK' {OFFSITE_LOG}").strip() == "2"
     machine.fail("mountpoint -q /volume1")
@@ -338,3 +368,4 @@ with subtest("an unmounted pool1 blocks the nightly run without being mounted fo
     out = machine.fail("systemctl start restic-offsite.service 2>&1")
     assert "dependency" in out.lower(), out
     machine.fail("mountpoint -q /volume2")  # and the offsite start did not mount pool2 either
+    wait_pushed(OFFSITE_REFUSED, 1)

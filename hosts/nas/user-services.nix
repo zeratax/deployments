@@ -149,8 +149,10 @@ let
   };
 in
 {
-  # The user units run `nix develop` on the project flakes.
-  nix.settings.experimental-features = [
+  # The user units run `nix develop` on the project flakes. mkDefault: base.nix sets the same list
+  # for the whole box (a second plain definition would only repeat both entries in nix.conf);
+  # this keeps the module self-contained for its VM test.
+  nix.settings.experimental-features = lib.mkDefault [
     "nix-command"
     "flakes"
   ];

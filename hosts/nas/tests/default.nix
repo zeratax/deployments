@@ -1,7 +1,20 @@
-# NixOS VM tests for the NAS config, exposed as flake checks (checks.x86_64-linux.<name>).
+# NixOS VM tests (and the fan unit tests) for the NAS config, exposed as flake checks:
+#   nix build path:.#checks.x86_64-linux.<name> -L
+# What each one proves, and what none of them can: ../TESTS.md. `pkgs` is the NAS's own
+# nixpkgs (flake input nixpkgs-nas, with pkgs/overlay.nix), so the tests run what the box runs.
 { pkgs, inputs }:
 {
-  # Storage, users and Samba on a replica of the real disk stack, through the phase-4
-  # UGACL flag clear. nix build path:.#checks.x86_64-linux.nas-base -L
+  # Storage, users, Samba and #recycle retention on a replica of the real disk stack, through
+  # the phase-4 UGACL flag clear.
   nas-base = import ./base.nix { inherit pkgs inputs; };
+  # The ported restic units and scripts: USB tier 1, offsite copy over sftp, lock deferral.
+  restic-backup = import ../backup/test.nix { inherit pkgs inputs; };
+  # jonaa's user units in a lingering user manager, and the two ported watchdogs.
+  user-services = import ../user-scripts/test.nix { inherit pkgs inputs; };
+  # dockerd 29 on a data-root written by docker 25; Requisite on the pools.
+  docker = import ../docker-test.nix { inherit pkgs inputs; };
+  # Fan curves and the fan daemon against a fake sysfs (python unit tests, no VM).
+  fans = import ../fans-test.nix { inherit pkgs; };
+  # After its review lands:
+  # dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };
 }

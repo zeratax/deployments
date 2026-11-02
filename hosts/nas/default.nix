@@ -1,4 +1,5 @@
-# nas — UGREEN DXP8800 Plus, NixOS (nixos-unstable). Facts and decisions: ./README.md.
+# nas — UGREEN DXP8800 Plus, NixOS (nixos-unstable, flake input nixpkgs-nas). Facts and
+# decisions: ./README.md. VM tests: ./TESTS.md.
 #
 # Step A (cutover): the OS changes, every container keeps running unchanged on the same
 # docker data-root. Step B (later): services move to native modules one at a time.
@@ -7,14 +8,16 @@
   imports = [
     inputs.disko.nixosModules.disko
     inputs.sops-nix.nixosModules.sops
+    ./notify.nix # push alerts via Home Assistant; the modules that use it import it as well
     ./base.nix
-    ./hardware.nix
+    ./hardware.nix # imports ./fans.nix
     ./disko.nix
     ./storage.nix
     ./users.nix
     ./network.nix
     ./ssh.nix
     ./samba.nix
+    ./recycle.nix # #recycle retention for samba.nix's shares
     ./ups.nix
     ./docker.nix
     ./backup

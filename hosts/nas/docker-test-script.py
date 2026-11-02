@@ -12,6 +12,10 @@ with subtest("boot: docker does not start while pool2 is not mounted"):
     machine.fail("mountpoint -q /volume2")
     machine.fail("systemctl is-active docker.service")
     machine.succeed("journalctl -b -u docker.service --no-pager | grep -qi dependency")
+    # OnFailure= also fires for a start refused by Requisite=, and Jona is told
+    machine.wait_until_succeeds(
+        "grep -q 'NAS: docker.service did not run (a unit it needs is down)' /var/lib/fake-ha/requests.jsonl"
+    )
 
 with subtest("a socket-activated client does not mount pool2 for it (Requisite, not RequiresMountsFor)"):
     machine.succeed("mkfs.btrfs -q -L pool2 /dev/vdb")  # formatted: a mount WOULD work
@@ -88,6 +92,7 @@ with subtest("the unit: Requisite+After on the pools and the share-root fixes, n
     assert "volume1.mount volume2.mount home.mount nas-roots-volume1.service" in unit, unit
     assert "nas-roots-volume2.service nas-roots-home.service" in unit, unit
     assert "RequiresMountsFor" not in unit and "dev-dri" not in unit, unit
+    assert "OnFailure=nas-notify@%n.service" in unit, unit
 
 with subtest("the published ports are open in the firewall, v4 and v6 (docker-proxy listens in INPUT)"):
     for tool in ("iptables", "ip6tables"):

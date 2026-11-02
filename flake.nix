@@ -4,6 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # The NAS's own nixos-unstable (its system, dry-run image and VM tests), locked on its own:
+    # NAS updates (`nix flake update nixpkgs-nas`) must not drag navi's/surface's unstable
+    # overlay along, and bumping those must not move the NAS. Same branch, separate pin.
+    nixpkgs-nas.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
 
     disko = {
@@ -61,7 +65,8 @@
 
       # The NAS tracks nixos-unstable (→ 26.11 once released): 26.05 would downgrade
       # Jellyfin/Immich/Paperless below the versions whose DB migrations already ran.
-      nasPkgs = import inputs.nixpkgs-unstable {
+      # Its own input (nixpkgs-nas), not nixpkgs-unstable: see the input's comment.
+      nasPkgs = import inputs.nixpkgs-nas {
         inherit system;
         config.allowUnfree = true;
         overlays = [ (import ./pkgs/overlay.nix) ];
@@ -76,9 +81,9 @@
       nixosConfigurations = {
         surface = mkNixos nixpkgs "surface"; # migrated → nixpkgs 26.05
         navi = mkNixos nixpkgs "navi"; # ThinkPad L450 — draft, keeps existing LUKS/LVM/btrfs
-        nas = mkNixos inputs.nixpkgs-unstable "nas"; # UGREEN DXP8800 Plus, see hosts/nas/README.md
+        nas = mkNixos inputs.nixpkgs-nas "nas"; # UGREEN DXP8800 Plus, see hosts/nas/README.md
         # RAM-only kexec image for the read-only dry run on the real disks (hosts/nas/dryrun).
-        nas-dryrun = mkNixos inputs.nixpkgs-unstable "nas/dryrun";
+        nas-dryrun = mkNixos inputs.nixpkgs-nas "nas/dryrun";
       };
 
       packages.${system} = {

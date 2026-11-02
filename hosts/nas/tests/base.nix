@@ -1,11 +1,13 @@
-# checks.x86_64-linux.nas-base: users.nix + storage.nix (+ notify.nix) + samba.nix on a
-# replica of the NAS disk stack (README.md §Storage stack), through the phase-4 story:
+# checks.x86_64-linux.nas-base: users.nix + storage.nix (+ notify.nix) + samba.nix +
+# recycle.nix on a replica of the NAS disk stack (README.md §Storage stack), through the
+# phase-4 story:
 #   1. first boot, no pools: provision the replica with the production ids/names/UUIDs,
 #      UGOS-style root:root leftovers and a stray array, then set the UGACL bit
 #   2. reboot: md/LVM come up in stage 2, the stock kernel refuses both pools, the box
 #      boots, nothing touches or remounts the empty mount points, Jona is told
 #   3. clear the bit by hand and mount: share/home roots fixed; reboot: everything up
-#   4. recycle guard, ownership normalization, Samba matrix, LAN-only binding, Requisite
+#   4. recycle guard, ownership normalization, Samba matrix, #recycle retention (the VM clock
+#      set back 40 days and forward again, so ctimes really age), LAN-only binding, Requisite
 #      (an unmounted pool stays unmounted), notifications, btrbk, scrub, md check
 #   5. a dead md1 member: md1 starts degraded in stage 2, pool1 mounts, one alert
 # The test script itself is ./base.py.
@@ -141,32 +143,6 @@ let
     cd /
     umount /mnt/p1 /mnt/p2 /mnt/usb
   '';
-
-  # Stand-in for Home Assistant's notify API: logs every POST as one JSON line.
-  fakeHa = pkgs.writeText "fake-ha.py" ''
-    import http.server
-    import json
-
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            entry = {
-                "path": self.path,
-                "auth": self.headers.get("Authorization"),
-                "body": json.loads(body),
-            }
-            with open("/var/lib/fake-ha/requests.jsonl", "a") as log:
-                log.write(json.dumps(entry) + "\n")
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-
-    http.server.HTTPServer(("127.0.0.1", 8123), Handler).serve_forever()
-  '';
 in
 pkgs.testers.runNixOSTest {
   name = "nas-base";
@@ -181,10 +157,11 @@ pkgs.testers.runNixOSTest {
     }:
     {
       imports = [
-        inputs.sops-nix.nixosModules.sops
+        (import ./fake-ha.nix { inherit inputs; }) # sops-nix, notify.nix, a fake Home Assistant
         ../users.nix
         ../storage.nix
         ../samba.nix
+        ../recycle.nix
       ];
 
       # qemu-vm.nix replaces `fileSystems` with `virtualisation.fileSystems` (mkVMOverride),
@@ -240,39 +217,11 @@ pkgs.testers.runNixOSTest {
             }
           ];
 
-      # The VM cannot decrypt sops (no NAS host key). The secrets stay declared, so the
-      # build still checks them against secrets/nas.yaml, but their activation is skipped,
-      # jonaa gets a throwaway password and nas-notify talks to a fake Home Assistant.
-      system.activationScripts.setupSecretsForUsers = lib.mkForce "";
-      system.activationScripts.setupSecrets = lib.mkForce "";
+      # No sops in the VM (fake-ha.nix), so jonaa gets a throwaway password.
       users.users.jonaa.hashedPasswordFile = lib.mkForce null;
       users.users.jonaa.password = "test-only";
       # The test driver logs root in with its own (empty) password file.
       users.users.root.hashedPassword = lib.mkForce null;
-      nas.notify = {
-        urlFile = "/etc/fake-ha/url";
-        tokenFile = "/etc/fake-ha/token";
-        targetFile = "/etc/fake-ha/target";
-      };
-      environment.etc = {
-        "fake-ha/url".text = "http://127.0.0.1:8123/";
-        "fake-ha/token".text = "test-token\n";
-        "fake-ha/target".text = "mobile_app_test\n";
-      };
-      # Up before anything can send (DegradedArray comes early in stage 2).
-      systemd.services.fake-ha = {
-        description = "Fake Home Assistant notify API";
-        wantedBy = [ "sysinit.target" ];
-        before = [
-          "sysinit.target"
-          "mdmonitor.service"
-        ];
-        unitConfig.DefaultDependencies = false;
-        serviceConfig = {
-          ExecStart = "${pkgs.python3}/bin/python3 ${fakeHa}";
-          StateDirectory = "fake-ha";
-        };
-      };
 
       # A cutover list as the dry-run inventory would produce it (excludes: defaults).
       nas.storage.normalizeOwnership.paths = [

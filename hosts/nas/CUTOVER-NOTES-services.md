@@ -162,8 +162,11 @@ No secrets here.
 - `restic-status.json` gained `backup_main_rc`, `backup_irreplaceable_rc` and `irreplaceable_skipped`;
   `backup_rc` is the folded code, and `latest_snapshot_*` / `snapshot_count` span both groups. `.verify-state`
   (days_unverified) carries over.
-- Manual: `sudo restic-offsite-prune` (was `offsite-prune.sh`, no timer). The UGOS `btrfs-scrub` units are gone,
-  `services.btrfs.autoScrub` in storage.nix replaces them.
+- Manual: `sudo restic-offsite-prune` (was `offsite-prune.sh`, no timer). The UGOS `btrfs-scrub` units are
+  replaced by storage.nix's own `btrfs-scrub.service`/`.timer` (same name, monthly, both pools in the foreground).
+- A failed restic run, or one refused because a pool is not mounted, is pushed to your phone
+  (`OnFailure=nas-notify@%n.service`, notify.nix). backup.sh's soft cases (USB absent, deferral) still exit 0
+  and only show up in `restic-status.json` / home-briefing.
 
 ## First boot: user units
 

@@ -32,6 +32,8 @@ let
   dataRoot = config.virtualisation.docker.daemon.settings.data-root;
 in
 {
+  imports = [ ./notify.nix ];
+
   virtualisation.docker = {
     enable = true;
     # The containers' own restart policies (unless-stopped / always) are what bring the stacks back.
@@ -80,6 +82,9 @@ in
       # A missing data-root would silently become a fresh, empty docker.
       AssertPathIsDirectory = dataRoot;
     };
+    # Jona hears about a dockerd that gave up (upstream's Restart=always hit its start limit) and
+    # about a start refused because a pool is down (Requisite=: "did not run").
+    onFailure = [ config.nas.notify.onFailure ];
 
     # On UGOS the containers inherit containerd's infinity. dockerd under systemd only has the
     # default limit (soft 1024) and hands it to every container, which qBittorrent, Jellyfin and the

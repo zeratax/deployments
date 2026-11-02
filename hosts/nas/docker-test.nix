@@ -3,21 +3,17 @@
 # within seconds; it refuses to start while a pool is not mounted, never mounts one for itself, and
 # never starts on a missing data-root; new containers get the log rotation and the raised open-files
 # limit, and the published ports are open in the firewall. A start that stalls 90 s on a device unit
-# that never appears (the dev-dri wants/after of the first version) fails the time bound.
+# that never appears (the dev-dri wants/after of the first version) fails the time bound. A refused
+# start is pushed to (a fake) Home Assistant through notify.nix.
 #
 # Differences from the NAS: UGOS ran dockerd on the system containerd, here the old daemon uses
 # its managed one (its state lives under the data-root, so this is the stricter case); the container
 # workload is a busybox image with --network none.
 #
-# Build alone:  nix build --impure --expr '
-#   let flake = builtins.getFlake "path:${toString ./.}";   # from the repo root
-#       pkgs = import flake.inputs.nixpkgs-unstable { system = "x86_64-linux"; config.allowUnfree = true; };
-#   in import ./hosts/nas/docker-test.nix { inherit pkgs; inputs = flake.inputs; }'
-# Wire into checks: `docker = import ../docker-test.nix { inherit pkgs inputs; };` in tests/default.nix.
+# checks.x86_64-linux.docker (tests/default.nix):  nix build path:.#checks.x86_64-linux.docker -L
 {
   pkgs,
-  # Uniform with the other tests (hosts/nas/tests); nothing here needs the flake inputs.
-  inputs ? null,
+  inputs, # sops-nix, for notify.nix (tests/fake-ha.nix)
 }:
 let
   # What the "old" daemon creates and the new one must find again.
@@ -49,7 +45,10 @@ pkgs.testers.runNixOSTest {
   nodes.machine =
     { pkgs, ... }:
     {
-      imports = [ ./docker.nix ];
+      imports = [
+        ./docker.nix
+        (import ./tests/fake-ha.nix { inherit inputs; })
+      ];
 
       virtualisation.memorySize = 2048;
       virtualisation.emptyDiskImages = [ 2048 ]; # /dev/vdb = pool2

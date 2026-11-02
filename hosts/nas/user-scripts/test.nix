@@ -4,11 +4,8 @@
 # atlas-sync) really restart a wedged service. The project flakes (`nix develop`) are out of scope:
 # they need the network.
 #
-# Build alone:  nix build --impure --expr '
-#   let flake = builtins.getFlake "path:${toString ./.}";   # from the repo root
-#       pkgs = import flake.inputs.nixpkgs-unstable { system = "x86_64-linux"; config.allowUnfree = true; };
-#   in import ./hosts/nas/user-scripts/test.nix { inherit pkgs; inputs = flake.inputs; }'
-# Wire into checks: `user-services = import ../user-scripts/test.nix { inherit pkgs inputs; };`
+# checks.x86_64-linux.user-services (tests/default.nix):
+#   nix build path:.#checks.x86_64-linux.user-services -L
 {
   pkgs,
   # Uniform with the other tests (hosts/nas/tests); nothing here needs the flake inputs.

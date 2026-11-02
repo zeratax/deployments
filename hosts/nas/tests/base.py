@@ -1,5 +1,6 @@
 # Test script for ./base.nix, which prepends PROVISION and SSH_KEY.
 import json
+import re
 import shlex
 import time
 
@@ -176,6 +177,7 @@ with subtest("UGACL still set: nothing runs on, or remounts, the empty mount poi
         "btrbk-pool1.service",
         "btrbk-pool2.service",
         "btrfs-scrub.service",
+        "nas-recycle-cleanup.service",
         "user@1000.service",
     ]:
         nas.fail(f"systemctl start {unit}")
@@ -184,6 +186,11 @@ with subtest("UGACL still set: nothing runs on, or remounts, the empty mount poi
     nas.fail("test -e /home/jonaa")
     assert_empty_mount_points()
     never_started("nas-normalize-ownership.service")
+    # OnFailure= runs for a start refused by Requisite= as well: a skipped job is news.
+    nas.wait_until_succeeds(
+        "grep -q 'NAS: nas-recycle-cleanup.service did not run (a unit it needs is down)'"
+        " /var/lib/fake-ha/requests.jsonl"
+    )
 
 with subtest("phase 4: clear the UGACL bit and mount by hand"):
     # As in the runbook: nothing may mount a pool between the flag clear and the check.
@@ -372,6 +379,102 @@ with subtest("samba: deletes go into the formerly root-owned #recycle trees, not
     nas.succeed("test -f '/home/jonaa/#recycle/sub/doc.txt'")
     nas.fail("test -e /home/jonaa/sub/doc.txt")
 
+RECYCLE = "/volume1/Archive/#recycle"
+HOME_RECYCLE = "/home/jonaa/#recycle"
+
+
+def shift_clock(days):
+    nas.succeed(f"date -s @$(( $(date +%s) + {days} * 86400 ))")
+
+
+def calendar_timers():
+    """The active timers with an OnCalendar= trigger."""
+    timers = nas.succeed("systemctl list-units --type=timer --state=active --plain --no-legend | awk '{print $1}'")
+    return [t for t in timers.split() if nas.succeed(f"systemctl show -P TimersCalendar {shlex.quote(t)}").strip()]
+
+
+def mtime_ctime(path):
+    m, c = nas.succeed(f"stat -c '%Y %Z' {shlex.quote(path)}").split()
+    return int(m), int(c)
+
+
+TIMER_JOBS = ["btrbk-pool1.service", "btrbk-pool2.service", "mdcheck_start.service", "btrfs-scrub.service"]
+
+
+def last_starts(units):
+    return {u: nas.succeed(f"systemctl show -P ExecMainStartTimestampMonotonic {u}").strip() for u in units}
+
+
+with subtest("#recycle retention: purged 30 days after the delete (ctime), whatever its mtime"):
+    requisite = nas.succeed("systemctl show -P Requisite nas-recycle-cleanup.service").split()
+    assert sorted(requisite) == ["home.mount", "volume1.mount"], requisite
+    assert "*-*-* 05:00:00" in nas.succeed("systemctl show -P TimersCalendar nas-recycle-cleanup.timer")
+    # The clock goes 40 days back and forward again below. That would fire every calendar timer
+    # due in between (a Persistent= timer rewinds its last trigger when the clock goes back):
+    # btrbk, mdcheck, this cleanup itself. So they are all stopped meanwhile; started again, they
+    # read their stamps anew and catch nothing up.
+    timers = calendar_timers()
+    assert {"nas-recycle-cleanup.timer", "btrbk-pool1.timer", "mdcheck_start.timer"} <= set(timers), timers
+    before = last_starts(TIMER_JOBS)
+    nas.succeed("systemctl stop " + q(*timers))
+    # Forty days ago: deletes over SMB (vfs_recycle's rename stamps the ctime) in a share and in
+    # a home, and what else a bin can hold: an empty directory, a symlink (whose target must
+    # survive), a nested subvolume with a file in it (-xdev) and an empty one (rmdir would
+    # delete it).
+    shift_clock(-40)
+    nas.succeed(
+        smb("jonaa", "Archive", "mkdir olddir; cd olddir; put /etc/hostname aged.txt; del aged.txt; cd ..; rmdir olddir")
+    )
+    nas.succeed(smb("jonaa", "personal_folder", "put /etc/hostname aged-home.txt; del aged-home.txt"))
+    nas.succeed(f"mkdir '{RECYCLE}/emptyold'")
+    nas.succeed(f"ln -s /volume1/Archive/readme.txt '{RECYCLE}/aged-link'")
+    nas.succeed(f"btrfs subvolume create '{RECYCLE}/nested' && echo x > '{RECYCLE}/nested/aged.txt'")
+    nas.succeed(f"btrfs subvolume create '{RECYCLE}/nested-empty'")
+    # The first run only starts the grace period: what UGOS left in the bins gets 30 days from it.
+    nas.succeed("systemctl start nas-recycle-cleanup.service")
+    nas.succeed("journalctl -u nas-recycle-cleanup.service -o cat | grep -q '^grace period since the first run'")
+    nas.succeed(f"test -f '{RECYCLE}/olddir/aged.txt' -a -d '{RECYCLE}/emptyold' -a -L '{RECYCLE}/aged-link'")
+    shift_clock(40)
+    nas.succeed("systemctl start " + q(*timers))
+    now = int(nas.succeed("date +%s"))
+    mtime, ctime = mtime_ctime(f"{RECYCLE}/olddir/aged.txt")
+    assert now - ctime > 39 * 86400, (now, mtime, ctime)
+    # Today: a file whose mtime says 2020 is deleted (so its ctime is now), and a new empty dir.
+    nas.succeed(smb("jonaa", "Archive", "put /etc/hostname oldmtime.txt"))
+    nas.succeed("touch -m -d '2020-01-01 12:00' /volume1/Archive/oldmtime.txt")
+    nas.succeed(smb("jonaa", "Archive", "del oldmtime.txt"))
+    mtime, ctime = mtime_ctime(f"{RECYCLE}/oldmtime.txt")
+    assert mtime < 1600000000 and now - ctime < 3600, (now, mtime, ctime)
+    nas.succeed(f"mkdir '{RECYCLE}/emptyfresh'")
+
+    nas.succeed("systemctl start nas-recycle-cleanup.service")
+    nas.succeed("test $(systemctl show -P Result nas-recycle-cleanup.service) = success")
+    # Purged: ctime over 30 days (the symlink itself, not its target), and an old empty dir.
+    for gone in [f"{RECYCLE}/olddir/aged.txt", f"{RECYCLE}/aged-link", f"{RECYCLE}/emptyold", f"{HOME_RECYCLE}/aged-home.txt"]:
+        nas.fail(f"test -e '{gone}' -o -L '{gone}'")
+    nas.succeed("test -f /volume1/Archive/readme.txt")
+    # Kept: the old file deleted today, everything recycled earlier in this test, both nested
+    # subvolumes and their content, the bins themselves, a new empty dir, and the dir that the
+    # purge just emptied (it goes on the next run).
+    for kept in [
+        f"{RECYCLE}/oldmtime.txt",
+        f"{RECYCLE}/sub/file.txt",
+        f"{RECYCLE}/sub/old.txt",
+        f"{RECYCLE}/nested/aged.txt",
+        f"{HOME_RECYCLE}/sub/doc.txt",
+    ]:
+        nas.succeed(f"test -f '{kept}'")
+    for kept in [RECYCLE, HOME_RECYCLE, f"{RECYCLE}/emptyfresh", f"{RECYCLE}/olddir", f"{RECYCLE}/nested-empty"]:
+        nas.succeed(f"test -d '{kept}'")
+    journal = nas.succeed("journalctl -u nas-recycle-cleanup.service -o cat")
+    assert re.search(rf"^{re.escape(RECYCLE)}: 2 files purged .*, 1 empty directories removed$", journal, re.M), journal
+    assert re.search(rf"^{re.escape(HOME_RECYCLE)}: 1 files purged .*, 0 empty directories removed$", journal, re.M), journal
+    assert re.search(r"^/home/ingo/#recycle: 0 files purged ", journal, re.M), journal
+    # The round trip fired nothing: no snapshot, md check or scrub started meanwhile, and the
+    # cleanup ran only the two times it was started by hand (one of them the grace run).
+    assert last_starts(TIMER_JOBS) == before, (before, last_starts(TIMER_JOBS))
+    assert len(re.findall(rf"^{re.escape(RECYCLE)}: ", journal, re.M)) == 1, journal
+
 with subtest("samba: LAN only"):
     listening = {line.split()[3] for line in nas.succeed("ss -Htln 'sport = :445'").splitlines()}
     assert {"127.0.0.1:445", "192.168.178.161:445"} <= listening, listening
@@ -391,7 +494,7 @@ with subtest("an unmounted pool stays unmounted: timers, restarts and logins ref
     nas.succeed("systemctl stop samba-smbd.service samba-nmbd.service")
     nas.fail("systemctl is-active samba-wsdd.service")  # wsdd goes down with smbd
     nas.succeed("umount /volume1")
-    for unit in ["btrbk-pool1.service", "btrfs-scrub.service", "samba-smbd.service"]:
+    for unit in ["btrbk-pool1.service", "btrfs-scrub.service", "nas-recycle-cleanup.service", "samba-smbd.service"]:
         nas.fail(f"systemctl start {unit}")
     nas.succeed("systemctl stop user@1000.service")
     nas.succeed(ssh_jonaa())  # logind starts user@1000; After=volume1.mount is ordering only

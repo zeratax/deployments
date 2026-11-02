@@ -2,7 +2,10 @@
 
 import os
 import socket
+import sys
 import tempfile
+import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -295,6 +298,155 @@ class Failsafe(FakeSysfs):
     def test_failsafe_flag_exits_zero(self):
         self.assertEqual(fanctl.main(["--failsafe"]), 0)
         self.assertEqual(self.duty(2), 255)
+
+
+class Alerts(FakeSysfs):
+    """Fail-safe pushes: once per episode, one an hour at most, never for heat, never blocking."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = self.root / "pushes.txt"
+        self.command = self.script(
+            "fake-nas-notify",
+            f"""
+            import sys
+            with open({str(self.calls)!r}, "a") as f:
+                f.write("\\t".join(sys.argv[1:]) + "\\n")
+            """,
+        )
+        self.stamp = str(self.root / "last-alert")
+        self.now = 1000.0
+        self.cycle = 0
+        self.alerters = []
+        self.controller = self.new_controller()
+
+    def script(self, name, body):
+        path = self.root / name
+        path.write_text(f"#!{sys.executable}\n" + textwrap.dedent(body))
+        path.chmod(0o755)
+        return str(path)
+
+    def new_controller(self, command=None):
+        alerter = fanctl.Alerter(command or self.command, self.stamp, clock=lambda: self.now)
+        self.alerters.append(alerter)
+        self.addCleanup(self.kill_children, alerter)
+        return fanctl.Controller(alerter)
+
+    @staticmethod
+    def kill_children(alerter):
+        for child in alerter.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+
+    def cycles(self, n=1, controller=None):
+        for _ in range(n):
+            self.cycle += 1
+            (controller or self.controller).tick(self.cycle)
+
+    def pushes(self):
+        for alerter in self.alerters:
+            for child in alerter.children:
+                child.wait(timeout=10)
+        if not self.calls.exists():
+            return []
+        return [line.split("\t") for line in self.calls.read_text().splitlines()]
+
+    def test_a_sensor_failure_is_pushed_once_per_episode(self):
+        self.set_disks([38.0, None, 40.0, 38.0])
+        self.cycles(3)
+        pushes = self.pushes()
+        self.assertEqual(len(pushes), 1, pushes)
+        title, message = pushes[0]
+        self.assertEqual(title, "NAS fans: fail-safe")
+        self.assertIn("HDD temperature unreadable, system fans at full speed", message)
+        self.assertIn("hdd=38/?/40/38C", message)
+        self.assertEqual((self.duty(3), self.duty(4)), (255, 255))
+
+    def test_a_missing_cpu_sensor_means_all_fans(self):
+        (self.root / "class/hwmon/hwmon0/name").write_text("acpitz")
+        self.cycles(1)
+        self.assertIn("CPU temperature unreadable, all fans at full speed", self.pushes()[0][1])
+
+    def test_one_push_an_hour_across_episodes_and_no_reminders(self):
+        self.set_nvme([42.0, None])
+        self.cycles(1)  # episode 1: pushed
+        self.set_nvme([42.0, 38.0])
+        self.cycles(1)  # recovered
+        self.now += 600
+        self.set_nvme([42.0, None])
+        self.cycles(1)  # episode 2, ten minutes later: not pushed
+        self.assertEqual(len(self.pushes()), 1)
+        self.assertTrue(any("not pushed (one an hour at most)" in line for line in self.logs), self.logs)
+        self.now += 7200
+        self.cycles(3)  # still episode 2, hours later: no reminder
+        self.assertEqual(len(self.pushes()), 1)
+        self.set_nvme([42.0, 38.0])
+        self.cycles(1)
+        self.set_nvme([42.0, None])
+        self.cycles(1)  # episode 3, over an hour after the push
+        self.assertEqual(len(self.pushes()), 2)
+
+    def test_the_hour_survives_a_daemon_restart(self):
+        self.set_disks([None, 39.0, 40.0, 38.0])
+        self.cycles(1)
+        restarted = self.new_controller()  # a new process: new Alerter, same stamp file
+        self.now += 60
+        self.cycles(1, restarted)
+        self.assertEqual(len(self.pushes()), 1)
+        self.now += 3600
+        self.cycles(1, self.new_controller())
+        self.assertEqual(len(self.pushes()), 2)
+
+    def test_curve_changes_and_heat_are_never_pushed(self):
+        # 91 degC CPU and a 56 degC disk hit the safety net (all 255): heat, not a fault
+        for cpu, disk in [(45, 38), (60, 44), (80, 50), (91, 50), (50, 56), (45, 38)]:
+            self.set_cpu(float(cpu))
+            self.set_disks([float(disk)] * 4)
+            self.cycles(2)
+        self.assertEqual(self.pushes(), [])
+        self.assertTrue(any("-> pwm2=255 pwm3=255 pwm4=255" in line for line in self.logs), self.logs)
+
+    def test_a_missing_driver_is_pushed(self):
+        for p in self.it87.iterdir():
+            p.unlink()
+        self.it87.rmdir()
+        self.cycles(2)
+        pushes = self.pushes()
+        self.assertEqual(len(pushes), 1, pushes)
+        self.assertIn("no it87 hwmon device", pushes[0][1])
+
+    def test_a_control_error_is_pushed_after_the_failsafe_write(self):
+        (self.it87 / "pwm4").unlink()
+        (self.it87 / "pwm4").mkdir()
+        self.cycles(2)
+        pushes = self.pushes()
+        self.assertEqual(len(pushes), 1, pushes)
+        self.assertIn("control error, fans to full speed", pushes[0][1])
+        self.assertEqual((self.duty(2), self.duty(3), self.mode(4)), (255, 255, 0))
+
+    def test_a_missing_or_hanging_nas_notify_never_blocks_or_breaks_the_loop(self):
+        hang = self.script("hanging-nas-notify", "import time\ntime.sleep(60)\n")
+        for command in ("/nonexistent/nas-notify", hang):
+            self.now += 7200
+            controller = self.new_controller(command)
+            self.set_disks([None, 39.0, 40.0, 38.0])
+            started = time.monotonic()
+            self.cycles(1, controller)
+            self.assertLess(time.monotonic() - started, 5, command)
+            self.assertEqual((self.duty(3), self.duty(4)), (255, 255))
+            self.set_disks([38.0, 39.0, 40.0, 38.0])
+            self.cycles(1, controller)  # and fan control goes on
+            self.assertLess(self.duty(3), 255)
+        self.assertTrue(
+            any("alert not pushed: FileNotFoundError" in line for line in self.logs), self.logs
+        )
+
+    def test_no_command_and_no_stamp_is_fine(self):
+        controller = fanctl.Controller(fanctl.Alerter(None, None))
+        self.set_disks([None, 39.0, 40.0, 38.0])
+        self.cycles(2, controller)
+        self.assertEqual((self.duty(3), self.duty(4)), (255, 255))
 
 
 class Notify(unittest.TestCase):

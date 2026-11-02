@@ -1,9 +1,7 @@
-# Unit tests for the fan control (hosts/nas/fans/): fan curves, and the daemon's sysfs logic
-# against a fake sysfs tree. Pure logic, no hardware, no root.
+# Unit tests for the fan control (hosts/nas/fans/): fan curves, and the daemon's sysfs logic and
+# fail-safe alerts against a fake sysfs tree. Pure logic, no hardware, no root.
 #
-#   nix build --impure --expr 'import ./hosts/nas/fans-test.nix { pkgs = import <nixpkgs> { }; }'
-#
-# `{ pkgs }:` -> derivation, so the flake can wire it into `checks` as it likes.
+# checks.x86_64-linux.fans (tests/default.nix):  nix build path:.#checks.x86_64-linux.fans -L
 { pkgs }:
 pkgs.runCommand "nas-fans-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
   cp ${./fans}/*.py .
