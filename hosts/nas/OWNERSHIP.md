@@ -87,7 +87,7 @@ things that appear in the home before the cutover, which the narrow list does no
 Cost: the unit chowns 67,451 entries (89,869 with `Media/Anime`), after one walk per path. Walk times
 are only known for whole trees, from the inventory: `@home` 129 s, `Media` 258 s (including Photos,
 which the unit prunes), `Archive` 268 s (not walked by this list, only its bin), the rest at most 5 s.
-It writes a record of every changed path to `/volume2/tmp/nixos-migration/ownership-before-*.txt`
+It writes a record of every changed path to `/volume2/nixos-migration/ownership-before-*.txt`
 (~90k lines, full paths: **keep these out of git**).
 
 ## Not in the list, on purpose

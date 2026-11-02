@@ -109,7 +109,39 @@ let
     "/volume1/Games"
     "/volume2/Unsorted"
   ];
+  # The Media libraries themselves are jonaa:admin but mode 000 on disk (UGACL granted access;
+  # OWNERSHIP.md, "Not fixable by chown"), so the arr stack (uid 1000, Media is its /data) and
+  # SMB (forced jonaa:admin) could not enter them. Photos too: Immich runs as root and does not
+  # care, and 0770 keeps it browsable over SMB like the rest. Same `z` treatment as the share
+  # roots: non-recursive, only paths that exist, applied whenever /volume1 is mounted.
+  mediaLibraries = map (l: "/volume1/Media/${l}") [
+    "Anime"
+    "Books"
+    "Filme"
+    "Movies"
+    "Music"
+    "Photos"
+    "Sendungen"
+    "Shows"
+    "unsorted"
+  ];
   rootMode = mode: user: group: { z = { inherit mode user group; }; };
+  rootsSettings =
+    lib.genAttrs shareRoots (_: rootMode "0770" "jonaa" "admin")
+    // lib.genAttrs mediaLibraries (_: rootMode "0770" "jonaa" "admin")
+    // {
+      # (Paperless/consume: see consumeRules.) Same treatment for the homes: createHome is
+      # off (users.nix), so nothing else ever fixes them. Modes as measured on UGOS.
+      "/home/jonaa" = rootMode "0700" "jonaa" "admin";
+      "/home/ingo" = rootMode "0770" "ingo" "admin";
+    };
+  # The same rules as one file, for the installer (system.build.nasCutover below): the module
+  # renders systemd.tmpfiles.settings into a package of its own that nothing can refer to.
+  rootsRulesFile = pkgs.writeText "${rootsRules}.conf" (
+    lib.concatStrings (
+      lib.mapAttrsToList (path: t: "z ${path} ${t.z.mode} ${t.z.user} ${t.z.group} -\n") rootsSettings
+    )
+  );
   tmpfiles = "${config.systemd.package}/bin/systemd-tmpfiles";
 
   # The scanner drops files into Paperless/consume over SMB (as `paperless`, forced to
@@ -160,6 +192,58 @@ let
   btrfs = lib.getExe pkgs.btrfs-progs;
 
   normalize = cfg.normalizeOwnership;
+
+  # The cutover's one-time hand-over of root:root files, as a script of its own: the unit below
+  # runs it, and so does the installer's step 04 (../installer), with the pools mounted at the
+  # same paths. One traversal per tree decides what changes, and its record is on disk before
+  # anything changes. -xdev keeps it inside that subvolume (btrfs gives each its own st_dev),
+  # so nested subvolumes and snapshots are never entered. chown -h: never through a symlink. A
+  # tree with a record keeps it: a second run cannot overwrite the way back, it only applies the
+  # record again (idempotent: --from=0:0), which finishes a run that was cut short. The records
+  # live on pool2 outside /volume2/tmp (jonaa's TMPDIR, aged out after 10 days), root-only.
+  recordsDir = "/volume2/nixos-migration";
+  normalizeScript = pkgs.writeShellScript "nas-normalize-ownership" ''
+    set -e -o pipefail
+    export PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.findutils
+      ]
+    }
+    records=${recordsDir}
+    install -d -m 0700 "$records"
+    chown 0:0 "$records" && chmod 0700 "$records"
+    prune=(-false)
+    for e in ${lib.escapeShellArgs normalize.exclude}; do prune+=(-o -path "$e"); done
+    trees=(${lib.escapeShellArgs (map (p: p.path) normalize.paths)})
+    owners=(${lib.escapeShellArgs (map (p: "${toString p.owner}:${toString p.group}") normalize.paths)})
+    for i in "''${!trees[@]}"; do
+      tree=''${trees[$i]} owner=''${owners[$i]}
+      if [ ! -d "$tree" ]; then echo "skip $tree: no such directory"; continue; fi
+      record=$records/ownership-before-$(printf '%s' "$tree" | sha256sum | cut -c1-16)
+      if [ -e "$record.txt" ]; then
+        xargs -0 -r chown --no-dereference --from=0:0 "$owner" < "$record.paths0"
+        echo "skip $tree: already done ($record.txt), its record applied again"
+        continue
+      fi
+      find "$tree" -xdev \( "''${prune[@]}" \) -prune -o -uid 0 -gid 0 \
+        -fprint0 "$record.paths0.tmp" -fprintf "$record.list.tmp" '%m %p\n'
+      {
+        echo "# $tree: root:root before nas-normalize-ownership, $(date -Is). Mode, path:"
+        echo "# revert: xargs -0 -r chown --no-dereference 0:0 < $record.paths0"
+        cat "$record.list.tmp"
+      } > "$record.txt.tmp"
+      sync "$record.paths0.tmp" "$record.txt.tmp"
+      mv "$record.paths0.tmp" "$record.paths0"
+      mv "$record.txt.tmp" "$record.txt"
+      rm "$record.list.tmp"
+      sync -f "$records" # the renames too, before the first chown
+      xargs -0 -r chown --no-dereference --from=0:0 "$owner" < "$record.paths0"
+      echo "$tree: $(tr -cd '\0' < "$record.paths0" | wc -c) entries now $owner, record $record.txt"
+    done
+    # consume may only now be jonaa's (see consumeRules).
+    ${tmpfiles} --create ${consumeRules}
+  '';
   # Container data and UGOS internals (snapshots, @docker, ...): root-owned files there
   # belong to root processes.
   normalizeForbidden = [
@@ -301,14 +385,7 @@ in
     # ugreen-btrfstune is not installed: phase 4 runs it from the installer/dry-run image,
     # which carry pkgs.ugreen-btrfs-progs.
 
-    systemd.tmpfiles.settings.${rootsRules} =
-      lib.genAttrs shareRoots (_: rootMode "0770" "jonaa" "admin")
-      // {
-        # (Paperless/consume: see consumeRules.) Same treatment for the homes: createHome is
-        # off (users.nix), so nothing else ever fixes them. Modes as measured on UGOS.
-        "/home/jonaa" = rootMode "0700" "jonaa" "admin";
-        "/home/ingo" = rootMode "0770" "ingo" "admin";
-      };
+    systemd.tmpfiles.settings.${rootsRules} = rootsSettings;
 
     systemd.services =
       lib.listToAttrs (
@@ -424,48 +501,22 @@ in
             description = "Cutover: hand UGOS's root:root files to their owners (listed trees)";
             restartIfChanged = false; # never re-run by a switch; the runbook starts it once
             onFailure = [ notify.onFailure ];
-            path = [
-              pkgs.coreutils
-              pkgs.findutils
-            ];
-            # One traversal per tree decides what changes, and its record is on disk before
-            # anything changes. -xdev keeps it inside that subvolume (btrfs gives each its own
-            # st_dev), so nested subvolumes and snapshots are never entered. chown -h: never
-            # through a symlink. A tree with a record is skipped, so a second run cannot
-            # overwrite the way back.
-            script = ''
-              set -o pipefail
-              records=/volume2/tmp/nixos-migration
-              install -d -m 0700 "$records"
-              prune=(-false)
-              for e in ${lib.escapeShellArgs normalize.exclude}; do prune+=(-o -path "$e"); done
-              trees=(${lib.escapeShellArgs (map (p: p.path) normalize.paths)})
-              owners=(${lib.escapeShellArgs (map (p: "${toString p.owner}:${toString p.group}") normalize.paths)})
-              for i in "''${!trees[@]}"; do
-                tree=''${trees[$i]} owner=''${owners[$i]}
-                if [ ! -d "$tree" ]; then echo "skip $tree: no such directory"; continue; fi
-                record=$records/ownership-before-$(printf '%s' "$tree" | sha256sum | cut -c1-16)
-                if [ -e "$record.txt" ]; then echo "skip $tree: already done ($record.txt)"; continue; fi
-                find "$tree" -xdev \( "''${prune[@]}" \) -prune -o -uid 0 -gid 0 \
-                  -fprint0 "$record.paths0.tmp" -fprintf "$record.list.tmp" '%m %p\n'
-                {
-                  echo "# $tree: root:root before nas-normalize-ownership, $(date -Is). Mode, path:"
-                  echo "# revert: xargs -0 -r chown --no-dereference 0:0 < $record.paths0"
-                  cat "$record.list.tmp"
-                } > "$record.txt.tmp"
-                sync "$record.paths0.tmp" "$record.txt.tmp"
-                mv "$record.paths0.tmp" "$record.paths0"
-                mv "$record.txt.tmp" "$record.txt"
-                rm "$record.list.tmp"
-                xargs -0 -r chown --no-dereference --from=0:0 "$owner" < "$record.paths0"
-                echo "$tree: $(tr -cd '\0' < "$record.paths0" | wc -c) entries now $owner, record $record.txt"
-              done
-              # consume may only now be jonaa's (see consumeRules).
-              ${tmpfiles} --create ${consumeRules}
-            '';
-            serviceConfig.Type = "oneshot";
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = normalizeScript; # see its definition; the installer runs it too
+            };
           };
       };
+
+    # What the installer's step 04 runs on the freshly cleared pools (../installer), so the
+    # first NixOS boot finds them exactly as the units below would leave them: the same tmpfiles
+    # rules as nas-roots-* (share roots, homes, Media libraries; Paperless/consume) and the same
+    # normalization script with the same list (null while the list is empty).
+    system.build.nasCutover = {
+      rootsRules = rootsRulesFile;
+      inherit consumeRules recordsDir;
+      normalizeOwnership = if normalize.paths == [ ] then null else normalizeScript;
+    };
 
     # Mounts the pools at boot (via multi-user.target) and by hand; see poolMount.
     systemd.targets.nas-pools = {

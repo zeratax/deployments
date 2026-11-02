@@ -352,7 +352,7 @@ with subtest("cutover: nas-normalize-ownership hands root:root files to their ow
         assert stat(path).startswith("root:root "), (path, stat(path))
     assert stat("/volume1/Media/ingo-file.txt") == "ingo:users 640"
     assert stat("/volume1/Paperless/consume") == "jonaa:admin 2770"
-    records = "/volume2/tmp/nixos-migration"
+    records = "/volume2/nixos-migration"
     assert stat(records) == "root:root 700"
     files = nas.succeed(f"ls {records}").split()
     assert len([f for f in files if f.endswith(".txt")]) == 5, files

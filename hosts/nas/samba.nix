@@ -1,11 +1,12 @@
 # Samba: the UGOS shares (README.md §Samba, rendered from UGOS's smbglb.conf/smbshare.conf),
 # minus the UGOS-only bits (ug_xattr_filter, full_audit, `skip smb perm`, `admin users`).
 #
-# passdb: tdbsam, not managed declaratively. The UGOS NT hashes are imported once at the
-# cutover, from the smbpasswd file exported in phase 0:
+# passdb: tdbsam, not managed declaratively. The UGOS NT hashes are imported once, at the
+# first boot after the cutover, from the smbpasswd the installer staged (cutover.nix):
 #   pdbedit -i smbpasswd:/path/to/ugos-smbpasswd -e tdbsam
 # (the accounts must exist as UNIX users first; users.nix keeps the same names and uids).
 {
+  config,
   lib,
   pkgs,
   ...
@@ -95,8 +96,53 @@ let
     // (if withRecycle then recycle mountPoint "jonaa" else guarded mountPoint);
 
   mountUnits = map (m: "${m}.mount");
+
+  # Every pool share's guard as a tree connect runs it: %P = the share's path, and
+  # personal_folder (%H) once per home, with %u = its user. The installer runs these after its
+  # step 04 (and in 06): a share whose guard refuses would be unusable after the first boot.
+  # tier1-backup is about the USB disk being mounted, not about the cutover, so it is left out.
+  homeUsers = [
+    "jonaa"
+    "ingo"
+  ];
+  guardLines = lib.concatLists (
+    lib.mapAttrsToList (
+      share: s:
+      let
+        cmd = s."root preexec";
+        onPools = lib.any (p: lib.hasPrefix p s.path) [
+          "/volume1/"
+          "/volume2/"
+        ];
+      in
+      if !(s ? "root preexec") then
+        [ ]
+      else if s.path == "%H" then
+        map (
+          u:
+          "${share}\t${
+            lib.replaceStrings
+              [
+                "%P"
+                "%u"
+              ]
+              [
+                "/home/${u}"
+                u
+              ]
+              cmd
+          }"
+        ) homeUsers
+      else if onPools then
+        [ "${share}\t${lib.replaceStrings [ "%P" ] [ s.path ] cmd}" ]
+      else
+        [ ]
+    ) (removeAttrs config.services.samba.settings [ "global" ])
+  );
 in
 {
+  system.build.nasSmbGuards = pkgs.writeText "nas-smb-guards" (lib.concatLines guardLines);
+
   services.samba = {
     enable = true;
     # LAN only: the ports are opened on lan0 below, not on every interface (no tailscale,
