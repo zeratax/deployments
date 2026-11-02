@@ -31,7 +31,8 @@
 # Alerts: going to fail-safe because a sensor or the driver failed (or finding no it87 device)
 # is pushed through nas-notify (notify.nix), once per episode and at most once an hour, also
 # across daemon restarts. Curve changes and the heat safety net are never pushed. The push runs
-# in the background; it can neither block nor break the control loop.
+# in the background (nas-notify only hands it to systemd); it can neither block nor break the
+# control loop.
 {
   config,
   lib,
@@ -100,6 +101,10 @@ in
         RuntimeDirectoryPreserve = "yes";
 
         # It only touches sysfs (writable under ProtectSystem=strict) and /run/nas-fans.
+        # No capabilities at all: the hwmon pwm/fan/temp attributes are root-owned 0644/0444 and
+        # the daemon runs as root, so plain owner access suffices. VERIFY ON HARDWARE: if the
+        # it87 writes fail with EACCES/EPERM, that driver wants a capability after all.
+        CapabilityBoundingSet = "";
         NoNewPrivileges = true;
         PrivateTmp = true;
         PrivateDevices = true;
@@ -107,14 +112,11 @@ in
         ProtectSystem = "strict";
         ProtectKernelModules = true;
         ProtectControlGroups = true;
-        # AF_UNIX: sd_notify. The rest only for nas-notify's curl to Home Assistant (a child
-        # inherits these limits); the daemon itself opens no network socket.
-        RestrictAddressFamilies = [
-          "AF_UNIX"
-          "AF_INET"
-          "AF_INET6"
-          "AF_NETLINK"
-        ];
+        RestrictNamespaces = true;
+        # No network: AF_UNIX for sd_notify and for systemd-run, which nas-notify uses to hand an
+        # alert to its own unit (notify.nix), and that unit does the HTTP. (tests/notify.nix)
+        RestrictAddressFamilies = "AF_UNIX";
+        IPAddressDeny = "any";
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
         SystemCallFilter = [ "@system-service" ];

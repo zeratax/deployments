@@ -174,19 +174,46 @@ in
 
   options.nas.storage.normalizeOwnership = {
     paths = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
+      type = lib.types.listOf (
+        lib.types.coercedTo lib.types.str (path: { inherit path; }) (
+          lib.types.submodule {
+            options = {
+              path = lib.mkOption {
+                type = lib.types.str;
+                description = "The tree.";
+              };
+              owner = lib.mkOption {
+                type = lib.types.ints.unsigned;
+                default = 1000;
+                description = "uid its root:root entries get (default jonaa).";
+              };
+              group = lib.mkOption {
+                type = lib.types.ints.unsigned;
+                default = 10;
+                description = "gid they get (default admin).";
+              };
+            };
+          }
+        )
+      );
       default = [ ];
-      example = [
-        "/home/jonaa"
-        "/volume1/Archive/#recycle"
-      ];
+      # The cutover list's shape. A home goes to its own user: personal_folder's recycle guard
+      # (samba.nix) wants the bin owned by whoever connects, and ingo's #recycle is root:root
+      # 0777 on UGOS today.
+      example = lib.literalExpression ''
+        [
+          "/home/jonaa"
+          "/volume1/Archive/#recycle"
+          { path = "/home/ingo"; owner = 1001; group = 100; } # ingo:users
+        ]
+      '';
       description = ''
-        Trees whose root:root entries are handed to jonaa:admin once, at the cutover. UGOS's
-        Samba wrote as uid 0 for @admin (`admin users`), so e.g. ~/projects, the #recycle
-        trees and parts of the shares are root-owned, which jonaa (and Samba's force user)
-        can no longer write. Fill from the dry-run inventory. Started by hand from the
-        runbook (`systemctl start nas-normalize-ownership`), never automatically; with an
-        empty list the unit does not exist.
+        Trees whose root:root entries are handed to their owner (a plain path: jonaa:admin,
+        1000:10) once, at the cutover. UGOS's Samba wrote as uid 0 for @admin (`admin users`),
+        so e.g. ~/projects, the #recycle trees and parts of the shares are root-owned, which
+        jonaa (and Samba's force user) can no longer write. Fill from the dry-run inventory.
+        Started by hand from the runbook (`systemctl start nas-normalize-ownership`), never
+        automatically; with an empty list the unit does not exist.
       '';
     };
     exclude = lib.mkOption {
@@ -319,6 +346,9 @@ in
               Nice = 19;
               CPUSchedulingPolicy = "idle";
               IOSchedulingClass = "idle";
+              # A stop (shutdown, systemctl stop) interrupts the scrub, it does not fail it: no
+              # push for that. The next monthly run starts over.
+              SuccessExitStatus = "SIGTERM";
               # Stopped (shutdown, systemctl stop): the kernel scrub must not keep running.
               ExecStopPost = [
                 "-${btrfs} scrub cancel /volume1"
@@ -391,7 +421,7 @@ in
             "/home"
           ]
           // {
-            description = "Cutover: hand UGOS's root:root files to jonaa:admin (listed trees)";
+            description = "Cutover: hand UGOS's root:root files to their owners (listed trees)";
             restartIfChanged = false; # never re-run by a switch; the runbook starts it once
             onFailure = [ notify.onFailure ];
             path = [
@@ -409,7 +439,10 @@ in
               install -d -m 0700 "$records"
               prune=(-false)
               for e in ${lib.escapeShellArgs normalize.exclude}; do prune+=(-o -path "$e"); done
-              for tree in ${lib.escapeShellArgs normalize.paths}; do
+              trees=(${lib.escapeShellArgs (map (p: p.path) normalize.paths)})
+              owners=(${lib.escapeShellArgs (map (p: "${toString p.owner}:${toString p.group}") normalize.paths)})
+              for i in "''${!trees[@]}"; do
+                tree=''${trees[$i]} owner=''${owners[$i]}
                 if [ ! -d "$tree" ]; then echo "skip $tree: no such directory"; continue; fi
                 record=$records/ownership-before-$(printf '%s' "$tree" | sha256sum | cut -c1-16)
                 if [ -e "$record.txt" ]; then echo "skip $tree: already done ($record.txt)"; continue; fi
@@ -424,8 +457,8 @@ in
                 mv "$record.paths0.tmp" "$record.paths0"
                 mv "$record.txt.tmp" "$record.txt"
                 rm "$record.list.tmp"
-                xargs -0 -r chown --no-dereference --from=0:0 1000:10 < "$record.paths0"
-                echo "$tree: $(tr -cd '\0' < "$record.paths0" | wc -c) entries now jonaa:admin, record $record.txt"
+                xargs -0 -r chown --no-dereference --from=0:0 "$owner" < "$record.paths0"
+                echo "$tree: $(tr -cd '\0' < "$record.paths0" | wc -c) entries now $owner, record $record.txt"
               done
               # consume may only now be jonaa's (see consumeRules).
               ${tmpfiles} --create ${consumeRules}
@@ -510,18 +543,21 @@ in
     # Plan: try `btrfs quota disable` on the dry-run overlay, decide in phase 4. Nothing in
     # this config touches quotas.
 
-    assertions = map (path: {
-      assertion =
-        lib.any (pool: lib.hasPrefix pool path) [
-          "/volume1/"
-          "/volume2/"
-          "/home/"
-        ]
-        && !lib.any (f: lib.hasPrefix f path) normalizeForbidden
-        && !lib.any (e: under e path) normalize.exclude;
-      message = "nas.storage.normalizeOwnership.paths: ${path} must be below /volume1, /volume2 or /home and outside ${
-        toString (normalizeForbidden ++ normalize.exclude)
-      }.";
-    }) normalize.paths;
+    assertions = map (
+      { path, ... }:
+      {
+        assertion =
+          lib.any (pool: lib.hasPrefix pool path) [
+            "/volume1/"
+            "/volume2/"
+            "/home/"
+          ]
+          && !lib.any (f: lib.hasPrefix f path) normalizeForbidden
+          && !lib.any (e: under e path) normalize.exclude;
+        message = "nas.storage.normalizeOwnership.paths: ${path} must be below /volume1, /volume2 or /home and outside ${
+          toString (normalizeForbidden ++ normalize.exclude)
+        }.";
+      }
+    ) normalize.paths;
   };
 }

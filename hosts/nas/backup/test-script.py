@@ -356,11 +356,10 @@ with subtest("an unmounted pool1 blocks the nightly run without being mounted fo
     assert "dependency" in out.lower(), out
     machine.fail("mountpoint -q /volume1")  # Requisite=: the start attempt did not mount it again
     assert len(snapshots()) == nsnaps
-    # Pushed too. notify.nix titles by the unit's state, which is still "failed" from the subtest
-    # above, so this one reads "failed (exit-code)" again; its log tail ends with the dependency
-    # failure.
-    wait_pushed(FAILED, 3)
-    wait_pushed(REFUSED, 1)
+    # Pushed too, as a refusal: the unit is still "failed" from the subtest above, but the newest
+    # job result in the journal (dependency) is what nas-notify-failed goes by.
+    wait_pushed(REFUSED, 2)
+    assert ha_titles().count(FAILED) == 2, ha_titles()
     machine.succeed("systemctl start restic-offsite.service")  # real copy, nothing new to ship
     assert machine.succeed(f"grep -c 'offsite done OK' {OFFSITE_LOG}").strip() == "2"
     machine.fail("mountpoint -q /volume1")

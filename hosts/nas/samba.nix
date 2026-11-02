@@ -25,9 +25,10 @@ let
   #    vfs_recycle deletes a file for good when it can't move it into the repository
   #    (vfs_recycle.c: "Could not create directory, purging", "Move error ... purging").
   #    UGOS's Samba wrote as uid 0 for admins, so existing #recycle trees stay root:root
-  #    until the cutover normalization; until then the share refuses connections instead
-  #    of turning every delete into a permanent one. (Only the top dir is checked, per
-  #    connect; root-owned dirs further down are the normalization's job.)
+  #    until the cutover normalization (which hands a home's tree to that home's user);
+  #    until then the share refuses connections instead of turning every delete into a
+  #    permanent one. (Only the top dir is checked, per connect; root-owned dirs further
+  #    down are the normalization's job.)
   guard = pkgs.writeShellScript "nas-smb-guard" ''
     mount=$1 share=''${2:-} user=''${3:-}
     refuse() { ${pkgs.util-linux}/bin/logger --tag nas-smb-guard -- "refused $share: $*"; exit 1; }

@@ -5,26 +5,26 @@
 # which stamps the file's ctime with the time of the delete (Linux, btrfs included) and keeps
 # its mtime, i.e. the file's own age: purging by mtime would throw out every old file the night
 # it was deleted. (The cutover's ownership normalization is a chown: it only makes ctimes
-# younger.)
+# younger.) A directory is only entered once its own ctime is that old too, because a tree
+# moved into a bin by hand (`mv tree '#recycle/x'`, a "reversible delete") is new only at its
+# top, and a folder Samba keeps moving deletes into keeps changing: both wait, as a whole, until
+# they have been quiet for 30 days. Keeping something too long is fine, purging it early is not.
 #
 # Files that were in the bins under UGOS get 30 days from the cutover: the first run only
-# records its date (/var/lib/nas-recycle-cleanup/epoch) and purges nothing for 30 days, after
-# that the ctime alone decides.
+# records its date (/var/lib/nas-recycle-cleanup/epoch, delete it to start over) and for 30 days
+# only logs what it would purge; after that, ctimes alone decide.
 #
 # Scope: the bin of every share samba.nix gives vfs_recycle, derived from its settings (for
-# personal_folder's %H: every home under /home). Per bin, never the bin itself, never across a
-# filesystem boundary (-xdev: nested subvolumes, mounts):
-#   1. regular files and symlinks with ctime > 30 days (a symlink itself: find never follows
-#      one), then
-#   2. empty directories nobody changed for an hour. vfs_recycle creates a missing directory
-#      and moves the file into it right after; removing it in between would make Samba purge
-#      that file. A directory step 1 just emptied therefore goes on the next run. Never an
-#      empty nested subvolume (inode 256 on btrfs), which rmdir would delete.
-# The unit can only write to the bins and its state directory (ProtectSystem=strict, and no
-# CAP_SYS_ADMIN to remount that away), runs only while their pools are mounted and never mounts
-# one (Requisite+After, see storage.nix), at idle priority. Per bin it logs what it purged and
-# kept: `journalctl -u nas-recycle-cleanup`. tests/base.nix runs it with the VM clock 40 days
-# back and forward again, so ctimes really age.
+# personal_folder's %H: every home under /home). The work is ./recycle-cleanup.py, which never
+# follows a symlink, never leaves a bin's filesystem (nested subvolumes and mounts are not
+# entered), never removes a bin itself, and refuses a bin that is a symlink, is reached through
+# one, or has a filesystem mounted below it. The unit can only write to the bins and its state
+# directory (ProtectSystem=strict, and no CAP_SYS_ADMIN to remount that away), runs only while
+# their pools are mounted and never mounts one (Requisite+After, see storage.nix), only with a
+# clock that timesyncd has synchronized and that is past nas.recycle.notBefore and the last run,
+# at idle priority. Per bin it logs what it purged, kept and held back:
+# `journalctl -u nas-recycle-cleanup`. tests/base.nix runs it with the VM clock moved from 80
+# days back to 92 days ahead, so ctimes really age.
 {
   config,
   lib,
@@ -33,13 +33,21 @@
   ...
 }:
 let
+  cfg = config.nas.recycle;
   days = 30;
   notify = config.nas.notify;
+  samba = config.services.samba.settings;
+
+  # Samba takes "vfs objects" as a list or as one space- (or comma-) separated string.
+  vfsObjects =
+    value:
+    lib.filter (s: builtins.isString s && s != "") (
+      lib.concatMap (s: builtins.split "[[:space:],]+" s) (lib.toList value)
+    );
+  hasRecycle = section: lib.elem "recycle" (vfsObjects (section."vfs objects" or [ ]));
 
   # The shares with vfs_recycle, and their bins (recycle:repository is relative to the share).
-  recycleShares = lib.filterAttrs (
-    name: share: name != "global" && lib.elem "recycle" (lib.toList (share."vfs objects" or [ ]))
-  ) config.services.samba.settings;
+  recycleShares = lib.filterAttrs (name: share: name != "global" && hasRecycle share) samba;
   repository = share: share."recycle:repository" or ".recycle"; # vfs_recycle's default
   # %H is the connecting user's home. Only @ughomeusers get in there (jonaa, ingo); the bin in
   # anyone else's home could only be a bin as well.
@@ -65,52 +73,24 @@ let
   pools = lib.unique (map mountOf bins);
   poolMounts = map (m: "${utils.escapeSystemdPath m}.mount") pools;
 
-  cleanup = pkgs.writeShellApplication {
-    name = "nas-recycle-cleanup";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.findutils
-      pkgs.gawk
-    ];
-    text = ''
-      days=${toString days}
-      epoch=''${STATE_DIRECTORY:?run it as nas-recycle-cleanup.service}/epoch
-      [ -e "$epoch" ] || touch "$epoch"
-      now=$(date +%s)
-      first=$(stat -c %Y "$epoch")
-      if (( (now - first) / 86400 <= days )); then
-        echo "grace period since the first run on $(date -d "@$first" +%F):" \
-          "nothing is purged before $(date -d "@$((first + (days + 1) * 86400))" +%F)"
-        exit 0
-      fi
-
-      rc=0
-      for bin in ${lib.escapeShellArgs bins}; do
-        if [ ! -e "$bin" ] && [ ! -L "$bin" ]; then
-          echo "$bin: none"
-          continue
-        fi
-        # A bin that is a symlink, or reached through one, is not a bin: leave it alone.
-        if [ -L "$bin" ] || [ ! -d "$bin" ] || [ "$(realpath -e -- "$bin")" != "$bin" ]; then
-          echo "$bin: not a plain directory, left alone" >&2
-          rc=1
-          continue
-        fi
-        files=$(find "$bin" -xdev -mindepth 1 \( -type f -o -type l \) \
-            \( -ctime +"$days" -delete -printf 'purged %s\n' -o -printf 'kept %s\n' \) \
-          | awk '{ n[$1]++; b[$1] += $2 }
-              END { printf "%d files purged (%.1f MiB), %d kept (%.1f MiB)",
-                    n["purged"], b["purged"] / 2^20, n["kept"], b["kept"] / 2^20 }') || rc=1
-        dirs=$(find "$bin" -xdev -mindepth 1 -type d -empty -cmin +60 ! -inum 256 \
-          -delete -printf x | wc -c) || rc=1
-        echo "$bin: $files, $dirs empty directories removed"
-      done
-      exit "$rc"
-    '';
-  };
+  settings = pkgs.writeText "nas-recycle-cleanup.json" (
+    builtins.toJSON {
+      inherit days bins;
+      inherit (cfg) notBefore;
+    }
+  );
 in
 {
   imports = [ ./notify.nix ];
+
+  options.nas.recycle.notBefore = lib.mkOption {
+    type = lib.types.ints.unsigned;
+    default = 1793491200; # 2026-11-01 00:00 UTC, when this was written
+    description = ''
+      Unix time below which the clock must be wrong: nas-recycle-cleanup then neither starts its
+      grace period nor purges anything (and fails, so it is reported). The VM test sets 0.
+    '';
+  };
 
   config = lib.mkIf (bins != [ ]) {
     systemd.services.nas-recycle-cleanup = {
@@ -118,12 +98,19 @@ in
       requisite = poolMounts;
       after = poolMounts;
       onFailure = [ notify.onFailure ];
-      # Second guard: a "pool" that is only a directory on the root disk.
-      unitConfig.AssertPathIsMountPoint = pools;
+      unitConfig = {
+        # Second guard: a "pool" that is only a directory on the root disk.
+        AssertPathIsMountPoint = pools;
+        # Only with a clock NTP vouched for (systemd-timesyncd creates this on its first sync);
+        # otherwise the run is skipped, not failed.
+        ConditionPathExists = "/run/systemd/timesync/synchronized";
+      };
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = lib.getExe cleanup;
+        ExecStart = "${lib.getExe pkgs.python3} -I ${./recycle-cleanup.py} ${settings}";
         StateDirectory = "nas-recycle-cleanup";
+        # A stopped run (shutdown, systemctl stop) is cut short, not failed: the next one goes on.
+        SuccessExitStatus = "SIGTERM";
         Nice = 19;
         CPUSchedulingPolicy = "idle";
         IOSchedulingClass = "idle";
@@ -143,6 +130,7 @@ in
         ProtectKernelModules = true;
         ProtectControlGroups = true;
         RestrictAddressFamilies = "AF_UNIX";
+        RestrictNamespaces = true;
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
         SystemCallArchitectures = "native";
@@ -159,18 +147,27 @@ in
       };
     };
 
-    assertions =
-      lib.mapAttrsToList (name: share: {
+    assertions = [
+      {
+        # The bins are derived per share. A recycle setting in [global] would give every share
+        # (through the inherited "vfs objects", every share without its own) a bin nobody purges.
         assertion =
-          ((share.path or "") == "%H" || lib.hasPrefix "/" (share.path or "") && !lib.hasInfix "%" share.path)
-          && !lib.hasPrefix "/" (repository share)
-          && !lib.hasInfix "%" (repository share)
-          && !lib.hasInfix ".." (repository share);
-        message = "recycle.nix: share ${name} needs an absolute path without % substitutions (or %H) and a relative recycle:repository, or nas-recycle-cleanup cannot find its bin.";
-      }) recycleShares
-      ++ map (bin: {
-        assertion = mountOf bin != "/";
-        message = "recycle.nix: the recycle bin ${bin} is on no declared data mount; nas-recycle-cleanup must never run on the root filesystem.";
-      }) bins;
+          !hasRecycle (samba.global or { })
+          && !lib.any (lib.hasPrefix "recycle:") (lib.attrNames (samba.global or { }));
+        message = "recycle.nix: vfs_recycle belongs on the shares, not in Samba's [global], or nas-recycle-cleanup misses bins.";
+      }
+    ]
+    ++ lib.mapAttrsToList (name: share: {
+      assertion =
+        ((share.path or "") == "%H" || lib.hasPrefix "/" (share.path or "") && !lib.hasInfix "%" share.path)
+        && !lib.hasPrefix "/" (repository share)
+        && !lib.hasInfix "%" (repository share)
+        && !lib.hasInfix ".." (repository share);
+      message = "recycle.nix: share ${name} needs an absolute path without % substitutions (or %H) and a relative recycle:repository, or nas-recycle-cleanup cannot find its bin.";
+    }) recycleShares
+    ++ map (bin: {
+      assertion = mountOf bin != "/";
+      message = "recycle.nix: the recycle bin ${bin} is on no declared data mount; nas-recycle-cleanup must never run on the root filesystem.";
+    }) bins;
   };
 }

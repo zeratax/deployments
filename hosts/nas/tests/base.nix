@@ -108,6 +108,9 @@ let
     echo code > @home/jonaa/projects/code.txt
     mkdir -p -m 0755 @home/jonaa/.config/systemd/user
     mkdir -p -m 0755 "@home/jonaa/#recycle/sub"
+    # ingo's bin as it is on the box: root:root 0777. The guard refuses his personal_folder
+    # until the normalization hands it to him (not to jonaa).
+    mkdir -m 0777 "@home/ingo/#recycle"
     # A file of ingo's right in a share root: neither the root rules nor the normalization
     # may touch it.
     echo ingo > Media/ingo-file.txt
@@ -223,13 +226,22 @@ pkgs.testers.runNixOSTest {
       # The test driver logs root in with its own (empty) password file.
       users.users.root.hashedPassword = lib.mkForce null;
 
-      # A cutover list as the dry-run inventory would produce it (excludes: defaults).
+      # A cutover list as the dry-run inventory would produce it (excludes: defaults). Plain
+      # paths go to jonaa:admin, ingo's home to ingo:users.
       nas.storage.normalizeOwnership.paths = [
         "/volume1/Archive"
         "/volume1/Paperless"
         "/volume1/Media"
         "/home/jonaa"
+        {
+          path = "/home/ingo";
+          owner = 1001;
+          group = 100;
+        }
       ];
+
+      # The retention subtest moves the clock to 80 days before today.
+      nas.recycle.notBefore = 0;
 
       # Phase 4 runs ugreen-btrfstune from the installer image; here the VM is that image.
       environment.systemPackages = [

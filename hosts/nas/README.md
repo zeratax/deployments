@@ -24,7 +24,8 @@ referenced by path only.
 - **Backup gap closed before cutover:** Projects, Games/Saves,
   Archive/tm-geoshots, Resources go into restic (USB + Hetzner).
 - **`#recycle`:** emptied 30 days after the delete (by ctime), what UGOS left in
-  the bins 30 days after the cutover (`recycle.nix`).
+  the bins 30 days after the cutover; a tree moved into a bin by hand waits as a
+  whole until it has been quiet for 30 days (`recycle.nix`).
 
 ## Hard safety rules (for every agent touching this host)
 

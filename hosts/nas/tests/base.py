@@ -62,6 +62,21 @@ def ha_posts(title_prefix):
     return [p for p in posts if p["body"]["title"].startswith(title_prefix)]
 
 
+def wait_posts(title_prefix, count):
+    """nas-notify hands each push to its own unit, so it arrives a moment later: wait for it."""
+    nas.wait_until_succeeds(
+        f'test "$(grep -cF {shlex.quote(title_prefix)} /var/lib/fake-ha/requests.jsonl 2>/dev/null)" -ge {count}'
+    )
+    posts = ha_posts(title_prefix)
+    assert len(posts) == count, (title_prefix, count, posts)
+    return posts
+
+
+def never_notified(title_prefix, boot=True):
+    """Nothing with this title was ever handed to nas-notify (its log line is synchronous)."""
+    nas.fail(f"journalctl {'-b ' if boot else ''}-t nas-notify -o cat | grep -qF {shlex.quote(title_prefix)}")
+
+
 def stray_not_assembled():
     nas.fail(f"mdadm --detail --scan | grep -qi {STRAY_UUID}")
     nas.succeed(f"mdadm --examine /dev/disk/by-id/virtio-stray1 | grep -q 'Array UUID : {STRAY_UUID}'")
@@ -119,8 +134,8 @@ with subtest("first boot without pools: nothing is mounted or created, Jona is t
     for unit in ["samba-smbd.service", "samba-wsdd.service", "user@1000.service"]:
         nas.fail(f"systemctl is-active {unit}")
         never_started(unit)
-    posts = ha_posts("NAS: pool not mounted")
-    assert len(posts) == 1 and "/volume1 /home /volume2" in posts[0]["body"]["message"], posts
+    posts = wait_posts("NAS: pool not mounted", 1)
+    assert "/volume1 /home /volume2" in posts[0]["body"]["message"], posts
     assert posts[0]["path"] == "/api/services/notify/mobile_app_test", posts
     assert posts[0]["auth"] == "Bearer test-token", posts
 
@@ -160,7 +175,7 @@ with subtest("UGACL still set: arrays assemble in stage 2, LVs come up, the pool
     # The USB disk is stock btrfs and mounts.
     nas.wait_for_unit(USB_MOUNT)
     nas.succeed("test \"$(findmnt -n -o UUID /mnt/tier1-backup)\" = a7b6f2a4-7b44-44f6-bcfd-96b1fe970c1d")
-    assert len(ha_posts("NAS: pool not mounted")) == 2
+    wait_posts("NAS: pool not mounted", 2)
 
 with subtest("UGACL still set: nothing runs on, or remounts, the empty mount points"):
     # Let the boot transaction finish first (failed mounts make the state "degraded").
@@ -235,6 +250,8 @@ with subtest("flag cleared: everything comes up at boot, and nobody is alerted")
     nas.wait_for_unit("samba-smbd.service")
     nas.wait_for_unit("samba-wsdd.service")
     nas.wait_for_open_port(445)
+    nas.succeed("systemctl is-system-running --wait || true")  # nas-pools-check has run
+    never_notified("NAS: pool not mounted")
     assert len(ha_posts("NAS: pool not mounted")) == 2
     never_started("nas-normalize-ownership.service")
 
@@ -294,26 +311,30 @@ with subtest("samba: a recycle share whose #recycle is still root's refuses conn
     # vfs_recycle would purge every delete it can't move into a root-owned #recycle.
     for share in ["Archive", "personal_folder"]:
         check_denied("jonaa", share)
+    check_denied("ingo", "personal_folder")
     nas.succeed("journalctl -t nas-smb-guard | grep -q 'refused /volume1/Archive: #recycle is root 755'")
     nas.succeed("journalctl -t nas-smb-guard | grep -q 'refused /home/jonaa: #recycle is root 755'")
+    nas.succeed("journalctl -t nas-smb-guard | grep -q 'refused /home/ingo: #recycle is root 777'")
     nas.succeed(smb("jonaa", "Media", "ls"))
 
-with subtest("cutover: nas-normalize-ownership hands root:root files to jonaa:admin, with a record"):
+with subtest("cutover: nas-normalize-ownership hands root:root files to their owners, with a record"):
+    # path, mode, owner afterwards (the list's default jonaa:admin; ingo's home: ingo:users)
     root_owned = [
-        ("/volume1/Archive/rootdir", "755"),
-        ("/volume1/Archive/rootdir/file.txt", "644"),
-        ("/volume1/Archive/private", "700"),
-        ("/volume1/Archive/private/secret.txt", "600"),
-        ("/volume1/Archive/#recycle", "755"),
-        ("/volume1/Archive/#recycle/sub", "755"),
-        ("/volume1/Archive/#recycle/sub/old.txt", "644"),
-        ("/home/jonaa/projects", "755"),
-        ("/home/jonaa/projects/code.txt", "644"),
-        ("/home/jonaa/.config", "755"),
-        ("/home/jonaa/.config/systemd", "755"),
-        ("/home/jonaa/.config/systemd/user", "755"),
-        ("/home/jonaa/#recycle", "755"),
-        ("/home/jonaa/#recycle/sub", "755"),
+        ("/volume1/Archive/rootdir", "755", "jonaa:admin"),
+        ("/volume1/Archive/rootdir/file.txt", "644", "jonaa:admin"),
+        ("/volume1/Archive/private", "700", "jonaa:admin"),
+        ("/volume1/Archive/private/secret.txt", "600", "jonaa:admin"),
+        ("/volume1/Archive/#recycle", "755", "jonaa:admin"),
+        ("/volume1/Archive/#recycle/sub", "755", "jonaa:admin"),
+        ("/volume1/Archive/#recycle/sub/old.txt", "644", "jonaa:admin"),
+        ("/home/jonaa/projects", "755", "jonaa:admin"),
+        ("/home/jonaa/projects/code.txt", "644", "jonaa:admin"),
+        ("/home/jonaa/.config", "755", "jonaa:admin"),
+        ("/home/jonaa/.config/systemd", "755", "jonaa:admin"),
+        ("/home/jonaa/.config/systemd/user", "755", "jonaa:admin"),
+        ("/home/jonaa/#recycle", "755", "jonaa:admin"),
+        ("/home/jonaa/#recycle/sub", "755", "jonaa:admin"),
+        ("/home/ingo/#recycle", "777", "ingo:users"),
     ]
     app_managed = [
         "/volume1/Paperless/media",
@@ -322,11 +343,11 @@ with subtest("cutover: nas-normalize-ownership hands root:root files to jonaa:ad
         "/volume1/Media/Photos",
         "/volume1/Media/Photos/img.jpg",
     ]
-    for path, mode in root_owned:
+    for path, mode, _ in root_owned:
         assert stat(path) == f"root:root {mode}", (path, stat(path))
     nas.succeed("systemctl start nas-normalize-ownership.service")
-    for path, mode in root_owned:
-        assert stat(path) == f"jonaa:admin {mode}", (path, stat(path))
+    for path, mode, owner in root_owned:
+        assert stat(path) == f"{owner} {mode}", (path, stat(path))
     for path in app_managed:
         assert stat(path).startswith("root:root "), (path, stat(path))
     assert stat("/volume1/Media/ingo-file.txt") == "ingo:users 640"
@@ -334,12 +355,13 @@ with subtest("cutover: nas-normalize-ownership hands root:root files to jonaa:ad
     records = "/volume2/tmp/nixos-migration"
     assert stat(records) == "root:root 700"
     files = nas.succeed(f"ls {records}").split()
-    assert len([f for f in files if f.endswith(".txt")]) == 4, files
-    assert len([f for f in files if f.endswith(".paths0")]) == 4, files
-    for tree in ["/volume1/Archive", "/home/jonaa"]:
+    assert len([f for f in files if f.endswith(".txt")]) == 5, files
+    assert len([f for f in files if f.endswith(".paths0")]) == 5, files
+    nas.succeed("journalctl -u nas-normalize-ownership.service | grep -q '/home/ingo: 1 entries now 1001:100'")
+    for tree in ["/volume1/Archive", "/home/jonaa", "/home/ingo"]:
         record = nas.succeed(f"grep -l '^# {tree}: root:root before' {records}/*.txt").strip()
         listed = [line.split(" ", 1)[1] for line in nas.succeed(f"cat {record}").splitlines() if not line.startswith("#")]
-        expected = [p for p, _ in root_owned if p.startswith(tree + "/")]
+        expected = [p for p, _, _ in root_owned if p.startswith(tree + "/")]
         assert sorted(listed) == sorted(expected), (tree, listed)
         paths0 = record.removesuffix(".txt") + ".paths0"
         assert nas.succeed(f"tr -cd '\\0' < {paths0} | wc -c").strip() == str(len(expected))
@@ -381,10 +403,44 @@ with subtest("samba: deletes go into the formerly root-owned #recycle trees, not
 
 RECYCLE = "/volume1/Archive/#recycle"
 HOME_RECYCLE = "/home/jonaa/#recycle"
+GAMES_RECYCLE = "/volume1/Games/#recycle"
+CLEANUP_STATE = "/var/lib/nas-recycle-cleanup"
+DAY = 86400
 
 
-def shift_clock(days):
-    nas.succeed(f"date -s @$(( $(date +%s) + {days} * 86400 ))")
+class VmClock:
+    """Sets the VM's wall clock to `today + days`; real time keeps running underneath."""
+
+    def __init__(self):
+        self.today = int(nas.succeed("date +%s"))
+        self.started = time.monotonic()
+
+    def day(self, days):
+        nas.succeed(f"date -s @{int(self.today + (time.monotonic() - self.started) + days * DAY)} >/dev/null")
+
+
+def run_cleanup(fails=False):
+    """Start nas-recycle-cleanup by hand; returns what this run logged. (reset-failed first: the
+    runs come within seconds of each other, systemd's start limit is 5 in 10 s.)"""
+    nas.succeed("systemctl reset-failed nas-recycle-cleanup.service")
+    (nas.fail if fails else nas.succeed)("systemctl start nas-recycle-cleanup.service")
+    invocation = nas.succeed("systemctl show -P InvocationID nas-recycle-cleanup.service").strip()
+    return nas.succeed(f"journalctl -o cat _SYSTEMD_INVOCATION_ID={invocation}")
+
+
+def logged(out, bin_path, rest):
+    """The run's line for `bin_path` continues with the regex `rest`."""
+    assert re.search(rf"^{re.escape(bin_path)}: {rest}", out, re.M), (bin_path, rest, out)
+
+
+def exist(*paths):
+    for p in paths:
+        nas.succeed(f"test -e {shlex.quote(p)} -o -L {shlex.quote(p)}")
+
+
+def gone(*paths):
+    for p in paths:
+        nas.fail(f"test -e {shlex.quote(p)} -o -L {shlex.quote(p)}")
 
 
 def calendar_timers():
@@ -405,75 +461,132 @@ def last_starts(units):
     return {u: nas.succeed(f"systemctl show -P ExecMainStartTimestampMonotonic {u}").strip() for u in units}
 
 
-with subtest("#recycle retention: purged 30 days after the delete (ctime), whatever its mtime"):
+with subtest("#recycle retention: 30 days from the delete (ctime), whole trees moved in wait, grace, clock"):
     requisite = nas.succeed("systemctl show -P Requisite nas-recycle-cleanup.service").split()
     assert sorted(requisite) == ["home.mount", "volume1.mount"], requisite
     assert "*-*-* 05:00:00" in nas.succeed("systemctl show -P TimersCalendar nas-recycle-cleanup.timer")
-    # The clock goes 40 days back and forward again below. That would fire every calendar timer
-    # due in between (a Persistent= timer rewinds its last trigger when the clock goes back):
-    # btrbk, mdcheck, this cleanup itself. So they are all stopped meanwhile; started again, they
+    assert "SuccessExitStatus=SIGTERM" in nas.succeed("systemctl cat nas-recycle-cleanup.service")
+    # Without a clock timesyncd vouched for, the run is skipped, and not even a grace period starts.
+    nas.succeed("rm -f /run/systemd/timesync/synchronized && systemctl start nas-recycle-cleanup.service")
+    assert nas.succeed("systemctl show -P ConditionResult nas-recycle-cleanup.service").strip() == "no"
+    nas.fail(f"test -e {CLEANUP_STATE}/epoch")
+    nas.succeed("mkdir -p /run/systemd/timesync && touch /run/systemd/timesync/synchronized")
+    # The VM clock goes from 80 days back to 92 days ahead below. That would fire every calendar
+    # timer due in between (a Persistent= timer rewinds its last trigger when the clock goes back):
+    # btrbk, mdcheck, the cleanup itself. So all of them are stopped meanwhile; started again, they
     # read their stamps anew and catch nothing up.
     timers = calendar_timers()
     assert {"nas-recycle-cleanup.timer", "btrbk-pool1.timer", "mdcheck_start.timer"} <= set(timers), timers
     before = last_starts(TIMER_JOBS)
     nas.succeed("systemctl stop " + q(*timers))
-    # Forty days ago: deletes over SMB (vfs_recycle's rename stamps the ctime) in a share and in
-    # a home, and what else a bin can hold: an empty directory, a symlink (whose target must
-    # survive), a nested subvolume with a file in it (-xdev) and an empty one (rmdir would
-    # delete it).
-    shift_clock(-40)
+    clock = VmClock()
+
+    # T-80. Deletes over SMB (vfs_recycle's rename stamps the ctime): in a folder (keeptree), in a
+    # home, in Games. Beside them: an empty directory and a symlink to a live tree (it must survive)
+    # in the bin, nested subvolumes (one with a file, one empty), and two trees in the share that
+    # get moved into the bin by hand later, all with these old ctimes.
+    clock.day(-80)
     nas.succeed(
         smb("jonaa", "Archive", "mkdir olddir; cd olddir; put /etc/hostname aged.txt; del aged.txt; cd ..; rmdir olddir")
     )
     nas.succeed(smb("jonaa", "personal_folder", "put /etc/hostname aged-home.txt; del aged-home.txt"))
-    nas.succeed(f"mkdir '{RECYCLE}/emptyold'")
-    nas.succeed(f"ln -s /volume1/Archive/readme.txt '{RECYCLE}/aged-link'")
+    nas.succeed(smb("jonaa", "Games", "put /etc/hostname aged-games.txt; del aged-games.txt"))
+    nas.succeed("cd /volume1/Archive && mkdir -p livetree/sub movetree/sub tree2")
+    nas.succeed("cd /volume1/Archive && echo 1 > livetree/f1 && echo 2 > livetree/sub/f2")
+    nas.succeed("cd /volume1/Archive && echo a > movetree/a.txt && echo b > movetree/sub/b.txt && echo c > tree2/c.txt")
+    nas.succeed(f"mkdir '{RECYCLE}/emptyold' && ln -s /volume1/Archive/livetree '{RECYCLE}/aged-dirlink'")
     nas.succeed(f"btrfs subvolume create '{RECYCLE}/nested' && echo x > '{RECYCLE}/nested/aged.txt'")
     nas.succeed(f"btrfs subvolume create '{RECYCLE}/nested-empty'")
-    # The first run only starts the grace period: what UGOS left in the bins gets 30 days from it.
-    nas.succeed("systemctl start nas-recycle-cleanup.service")
-    nas.succeed("journalctl -u nas-recycle-cleanup.service -o cat | grep -q '^grace period since the first run'")
-    nas.succeed(f"test -f '{RECYCLE}/olddir/aged.txt' -a -d '{RECYCLE}/emptyold' -a -L '{RECYCLE}/aged-link'")
-    shift_clock(40)
-    nas.succeed("systemctl start " + q(*timers))
+
+    # T-40. The first run starts the grace period (UGOS's leftovers get 30 days from here) and
+    # only says what it would purge.
+    clock.day(-40)
+    out = run_cleanup()
+    assert "first run: the grace period starts now" in out, out
+    logged(out, RECYCLE, r"grace period, would purge 2 files \(.*\) and 2 empty directories;")
+    logged(out, HOME_RECYCLE, r"grace period, would purge 1 files ")
+    logged(out, GAMES_RECYCLE, r"grace period, would purge 1 files ")
+    # T-15. Still in the grace period (25 days), although the deletes are 65 days old by now.
+    clock.day(-15)
+    out = run_cleanup()
+    assert "grace period since" in out and "first run" not in out, out
+    exist(f"{RECYCLE}/olddir/aged.txt", f"{RECYCLE}/emptyold", f"{RECYCLE}/aged-dirlink")
+    exist(f"{HOME_RECYCLE}/aged-home.txt", f"{GAMES_RECYCLE}/aged-games.txt")
+
+    # T (today). An old file (mtime 2020) deleted today: its ctime is today. A new empty directory.
+    # The old tree moved into the bin by hand: mv gives only the moved directory itself a new
+    # ctime. And three bins that must be refused: a symlink, one reached through a symlink, one
+    # with a filesystem mounted below it.
+    clock.day(0)
     now = int(nas.succeed("date +%s"))
-    mtime, ctime = mtime_ctime(f"{RECYCLE}/olddir/aged.txt")
-    assert now - ctime > 39 * 86400, (now, mtime, ctime)
-    # Today: a file whose mtime says 2020 is deleted (so its ctime is now), and a new empty dir.
     nas.succeed(smb("jonaa", "Archive", "put /etc/hostname oldmtime.txt"))
     nas.succeed("touch -m -d '2020-01-01 12:00' /volume1/Archive/oldmtime.txt")
     nas.succeed(smb("jonaa", "Archive", "del oldmtime.txt"))
     mtime, ctime = mtime_ctime(f"{RECYCLE}/oldmtime.txt")
     assert mtime < 1600000000 and now - ctime < 3600, (now, mtime, ctime)
     nas.succeed(f"mkdir '{RECYCLE}/emptyfresh'")
+    nas.succeed(f"mv /volume1/Archive/movetree '{RECYCLE}/movetree'")
+    assert now - mtime_ctime(f"{RECYCLE}/movetree")[1] < 3600
+    assert now - mtime_ctime(f"{RECYCLE}/movetree/sub/b.txt")[1] > 79 * DAY
+    nas.succeed(f"mv '{GAMES_RECYCLE}' '{GAMES_RECYCLE}.real' && ln -s '#recycle.real' '{GAMES_RECYCLE}'")
+    nas.succeed("mv /volume1/Resources /volume1/Resources.real && ln -s Resources.real /volume1/Resources")
+    nas.succeed("mkdir '/volume1/Projects/#recycle/mnt' && mount -t tmpfs none '/volume1/Projects/#recycle/mnt'")
+    out = run_cleanup(fails=True)
+    logged(out, RECYCLE, r"2 files purged \(.*\), 2 empty directories removed;.*held back")
+    logged(out, HOME_RECYCLE, r"1 files purged ")
+    logged(out, GAMES_RECYCLE, "is a symlink, left alone")
+    logged(out, "/volume1/Resources/#recycle", "is reached through a symlink, left alone")
+    logged(out, "/volume1/Projects/#recycle", r"has a filesystem mounted below it \(/volume1/Projects/#recycle/mnt\)")
+    wait_posts("NAS: nas-recycle-cleanup.service failed (exit-code)", 1)
+    # Purged: the deletes (the symlink itself, not the tree it points to), and the old directories
+    # they leave empty. Kept: everything younger, the moved tree as a whole, the refused bin.
+    gone(f"{RECYCLE}/olddir", f"{RECYCLE}/emptyold", f"{RECYCLE}/aged-dirlink", f"{HOME_RECYCLE}/aged-home.txt")
+    exist("/volume1/Archive/livetree/f1", "/volume1/Archive/livetree/sub/f2", f"{GAMES_RECYCLE}.real/aged-games.txt")
+    exist(f"{RECYCLE}/oldmtime.txt", f"{RECYCLE}/emptyfresh", f"{RECYCLE}/movetree/a.txt", f"{RECYCLE}/movetree/sub/b.txt")
+    exist(f"{RECYCLE}/sub/old.txt", f"{RECYCLE}/nested/aged.txt", f"{RECYCLE}/nested-empty", f"{HOME_RECYCLE}/sub/doc.txt")
+    nas.succeed(f"rm '{GAMES_RECYCLE}' && mv '{GAMES_RECYCLE}.real' '{GAMES_RECYCLE}'")
+    nas.succeed("rm /volume1/Resources && mv /volume1/Resources.real /volume1/Resources")
+    nas.succeed("umount '/volume1/Projects/#recycle/mnt' && rmdir '/volume1/Projects/#recycle/mnt'")
+    nas.succeed("systemctl reset-failed nas-recycle-cleanup.service")
 
-    nas.succeed("systemctl start nas-recycle-cleanup.service")
-    nas.succeed("test $(systemctl show -P Result nas-recycle-cleanup.service) = success")
-    # Purged: ctime over 30 days (the symlink itself, not its target), and an old empty dir.
-    for gone in [f"{RECYCLE}/olddir/aged.txt", f"{RECYCLE}/aged-link", f"{RECYCLE}/emptyold", f"{HOME_RECYCLE}/aged-home.txt"]:
-        nas.fail(f"test -e '{gone}' -o -L '{gone}'")
-    nas.succeed("test -f /volume1/Archive/readme.txt")
-    # Kept: the old file deleted today, everything recycled earlier in this test, both nested
-    # subvolumes and their content, the bins themselves, a new empty dir, and the dir that the
-    # purge just emptied (it goes on the next run).
-    for kept in [
-        f"{RECYCLE}/oldmtime.txt",
-        f"{RECYCLE}/sub/file.txt",
-        f"{RECYCLE}/sub/old.txt",
-        f"{RECYCLE}/nested/aged.txt",
-        f"{HOME_RECYCLE}/sub/doc.txt",
-    ]:
-        nas.succeed(f"test -f '{kept}'")
-    for kept in [RECYCLE, HOME_RECYCLE, f"{RECYCLE}/emptyfresh", f"{RECYCLE}/olddir", f"{RECYCLE}/nested-empty"]:
-        nas.succeed(f"test -d '{kept}'")
-    journal = nas.succeed("journalctl -u nas-recycle-cleanup.service -o cat")
-    assert re.search(rf"^{re.escape(RECYCLE)}: 2 files purged .*, 1 empty directories removed$", journal, re.M), journal
-    assert re.search(rf"^{re.escape(HOME_RECYCLE)}: 1 files purged .*, 0 empty directories removed$", journal, re.M), journal
-    assert re.search(r"^/home/ingo/#recycle: 0 files purged ", journal, re.M), journal
-    # The round trip fired nothing: no snapshot, md check or scrub started meanwhile, and the
-    # cleanup ran only the two times it was started by hand (one of them the grace run).
+    # T+1, T+29. The moved tree waits as a whole: its top changed within the last 30 days.
+    clock.day(1)
+    out = run_cleanup()
+    logged(out, RECYCLE, r"0 files purged .*held back")
+    gone(f"{GAMES_RECYCLE}/aged-games.txt")  # a plain bin again: due, purged
+    clock.day(29)
+    out = run_cleanup()
+    exist(f"{RECYCLE}/movetree/a.txt", f"{RECYCLE}/movetree/sub/b.txt")
+    nas.succeed(f"mv /volume1/Archive/tree2 '{RECYCLE}/tree2'")
+    # T+32. Quiet for 32 days: purged with everything in it. tree2, moved in at T+29, stays.
+    clock.day(32)
+    out = run_cleanup()
+    gone(f"{RECYCLE}/movetree", f"{RECYCLE}/oldmtime.txt", f"{RECYCLE}/emptyfresh")
+    exist(f"{RECYCLE}/tree2/c.txt")
+    # T+61. A deleted epoch starts a new grace period: tree2, quiet for 32 days, still stays.
+    clock.day(61)
+    nas.succeed(f"rm {CLEANUP_STATE}/epoch")
+    out = run_cleanup()
+    assert "first run: the grace period starts now" in out, out
+    logged(out, RECYCLE, r"grace period, would purge 1 files \(.*\) and 1 empty directories;")
+    exist(f"{RECYCLE}/tree2/c.txt")
+    # T+92.5. 31 and a half days into the new grace period: purged. (31 whole days are the
+    # threshold; exactly 31 days after the epoch minus the milliseconds a run takes is not yet.)
+    clock.day(92.5)
+    out = run_cleanup()
+    logged(out, RECYCLE, r"1 files purged \(.*\), 1 empty directories removed;")
+    gone(f"{RECYCLE}/tree2")
+    # Back to today: the clock is behind the last run now, so the run is skipped.
+    clock.day(0)
+    out = run_cleanup()
+    assert "behind the last run" in out, out
+    nas.succeed("systemctl start " + q(*timers))
+
+    # Through all of it: live data outside the bins (aged as it is), the bins themselves and the
+    # nested subvolumes stay, and the clock jumps fired no timer (no snapshot, md check or scrub).
+    exist("/volume1/Archive/livetree/f1", "/volume1/Archive/livetree/sub/f2", "/volume1/Archive/readme.txt")
+    exist(RECYCLE, HOME_RECYCLE, GAMES_RECYCLE, f"{RECYCLE}/nested/aged.txt", f"{RECYCLE}/nested-empty")
     assert last_starts(TIMER_JOBS) == before, (before, last_starts(TIMER_JOBS))
-    assert len(re.findall(rf"^{re.escape(RECYCLE)}: ", journal, re.M)) == 1, journal
 
 with subtest("samba: LAN only"):
     listening = {line.split()[3] for line in nas.succeed("ss -Htln 'sport = :445'").splitlines()}
@@ -578,6 +691,7 @@ with subtest("mdadm events reach the journal; only real trouble is pushed"):
     nas.succeed("mdadm --monitor --scan --oneshot --test --no-sharing")
     for md in ["/dev/md1", "/dev/md2"]:
         nas.wait_until_succeeds(f"journalctl -t mdadm-event | grep -q 'TestMessage on {md}'")
+    never_notified("NAS RAID: TestMessage", boot=False)
     assert ha_posts("NAS RAID: TestMessage") == []
 
 with subtest("a dead md1 member: md1 starts degraded in stage 2, pool1 mounts, one alert"):
@@ -600,8 +714,10 @@ with subtest("a dead md1 member: md1 starts degraded in stage 2, pool1 mounts, o
         nas.wait_for_unit(m)
     nas.succeed("test -f /volume1/Archive/readme.txt")
     stray_not_assembled()
-    nas.wait_until_succeeds("grep -q 'NAS RAID: DegradedArray' /var/lib/fake-ha/requests.jsonl")
     nas.wait_until_succeeds("journalctl -t mdadm-event | grep -q 'DegradedArray on /dev/md1'")
-    posts = ha_posts("NAS RAID: DegradedArray")
-    assert len(posts) == 1 and posts[0]["body"]["message"] == "DegradedArray on /dev/md1", posts
+    # Raised in early stage 2, before network-online: the push waits for the network, retries.
+    posts = wait_posts("NAS RAID: DegradedArray", 1)
+    assert posts[0]["body"]["message"] == "DegradedArray on /dev/md1", posts
+    nas.succeed("systemctl is-system-running --wait || true")  # nas-pools-check has run
+    never_notified("NAS: pool not mounted")
     assert len(ha_posts("NAS: pool not mounted")) == 2
