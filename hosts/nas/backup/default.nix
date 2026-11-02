@@ -118,6 +118,9 @@ in
       ExecStart = "${scripts.restic-offsite-copy}/bin/restic-offsite-copy";
       Nice = 15;
       IOSchedulingClass = "idle";
+      # Stopping a stuck copy is the documented remedy (status.json) and restic copy resumes, so a
+      # SIGTERM from `systemctl stop` or a shutdown is not a failure worth a push notification.
+      SuccessExitStatus = "SIGTERM";
     };
     # Same, and worse: a copy can run for days and is resumable, but not for free.
     restartIfChanged = false;

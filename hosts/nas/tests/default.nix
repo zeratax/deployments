@@ -15,6 +15,7 @@
   docker = import ../docker-test.nix { inherit pkgs inputs; };
   # Fan curves and the fan daemon against a fake sysfs (python unit tests, no VM).
   fans = import ../fans-test.nix { inherit pkgs; };
-  # After its review lands:
-  # dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };
+  # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on
+  # RAM COW overlays, NIC naming, watchdog arming, dead-man and thermal-guard reboots.
+  dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };
 }

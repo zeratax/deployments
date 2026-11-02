@@ -360,8 +360,8 @@ in
 
     # --- kernel ------------------------------------------------------------------------------
     # The LTS kernel hardware.nix uses for the real install (duplicated on purpose: the real
-    # host modules are not imported here).
-    boot.kernelPackages = pkgs.linuxPackages;
+    # host modules are not imported here). Keep the series in step with hardware.nix's pin.
+    boot.kernelPackages = pkgs.linuxPackages_6_18;
     # frankcrawford it87 (IT8613E fans): loaded by hand in step 06 only, never automatically.
     # It installs to the same path as the in-tree it87, so move it to updates/, which depmod
     # always prefers.
