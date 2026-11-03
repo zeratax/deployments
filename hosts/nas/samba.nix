@@ -190,9 +190,9 @@ in
         "nt acl support" = "no";
         "fruit:nfs_aces" = "no";
 
-        # As on UGOS: new files take the parent's rw bits, new dirs its full mode (so the
-        # setgid on Paperless/consume carries on). The masks below are UGOS's too; with
-        # inherit permissions they no longer decide anything.
+        # As on UGOS: new files take the parent's rw bits, new dirs its full mode (Paperless/consume
+        # has a default ACL from the installer's 04, see storage.nix). The masks below are UGOS's
+        # too; with inherit permissions they no longer decide anything.
         "inherit permissions" = "yes";
         # Without the masks, the DOS archive flag every new file gets would turn into the
         # owner's x bit (UGOS's files came out 0760). DOS flags live in user.DOSATTRIB

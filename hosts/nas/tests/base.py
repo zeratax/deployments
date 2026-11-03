@@ -223,7 +223,8 @@ with subtest("phase 4: clear the UGACL bit and mount by hand"):
         nas.wait_until_succeeds(f"test \"$(stat -c '%U:%G %a' {root})\" = 'jonaa:admin 770'")
     nas.wait_until_succeeds("test \"$(stat -c '%U:%G %a' /home/ingo)\" = 'ingo:admin 770'")
     assert stat("/home/jonaa") == "jonaa:admin 700", stat("/home/jonaa")
-    assert stat("/volume1/Paperless/consume") == "jonaa:admin 2770", stat("/volume1/Paperless/consume")
+    # No rule for consume: Paperless (root) owns it; SMB writes there through the installer's ACL.
+    assert stat("/volume1/Paperless/consume") == "root:root 755", stat("/volume1/Paperless/consume")
     assert stat("/volume1/Media/ingo-file.txt") == "ingo:users 640"
     assert stat("/volume1/Media/sub/file.txt") == "jonaa:admin 770"
     assert stat("/volume1/Archive/rootdir") == "root:root 755"
@@ -351,7 +352,8 @@ with subtest("cutover: nas-normalize-ownership hands root:root files to their ow
     for path in app_managed:
         assert stat(path).startswith("root:root "), (path, stat(path))
     assert stat("/volume1/Media/ingo-file.txt") == "ingo:users 640"
-    assert stat("/volume1/Paperless/consume") == "jonaa:admin 2770"
+    # root:root in a listed tree, so normalized like the rest (production lists only Paperless/#recycle).
+    assert stat("/volume1/Paperless/consume") == "jonaa:admin 755"
     records = "/volume2/nixos-migration"
     assert stat(records) == "root:root 700"
     files = nas.succeed(f"ls {records}").split()
@@ -388,10 +390,22 @@ with subtest("samba: access matrix, force user, inherited modes"):
     listing = nas.execute(f"smbclient -L localhost -U ingo%{PASSWORDS['ingo']} 2>&1")[1]
     visible = {line.split()[0] for line in listing.splitlines() if " Disk " in f" {line} "}
     assert visible == {"Media", "Paperless", "personal_folder"}, listing
-    # The scanner (as paperless) drops files into consume: jonaa:admin, setgid dirs.
-    nas.succeed(smb("paperless", "Paperless", "cd consume; put /etc/hostname scan.pdf; mkdir batch"))
-    assert stat("/volume1/Paperless/consume/scan.pdf") == "jonaa:admin 660"
-    assert stat("/volume1/Paperless/consume/batch") == "jonaa:admin 2770"
+    # The scanner (as paperless, forced to jonaa:admin) drops files into consume, which Paperless
+    # (root) chowns to 0:0 at every start: without the ACL the installer's 04 sets, no write.
+    consume = "/volume1/Paperless/consume"
+    nas.succeed(f"chown 0:0 {consume}")
+    out = nas.execute(smb("paperless", "Paperless", "put /etc/hostname consume/scan.pdf"))[1]
+    assert "NT_STATUS_ACCESS_DENIED" in out, out
+    nas.fail(f"test -e {consume}/scan.pdf")
+    nas.succeed(f"setfacl -m g:admin:rwx -d -m g:admin:rwx {consume}")  # as 04 does
+    nas.succeed(smb("paperless", "Paperless", "put /etc/hostname consume/scan.pdf; mkdir consume/batch"))
+    assert stat(f"{consume}/scan.pdf").startswith("jonaa:admin "), stat(f"{consume}/scan.pdf")
+    assert stat(f"{consume}/batch").startswith("jonaa:admin "), stat(f"{consume}/batch")
+    nas.succeed(f"getfacl -p {consume}/batch | grep -qx default:group:admin:rwx")  # inherited
+    # Paperless's next chown leaves the ACL, and with it the access, alone.
+    nas.succeed(f"chown 0:0 {consume}")
+    nas.succeed(smb("paperless", "Paperless", "put /etc/hostname consume/batch/scan2.pdf"))
+    nas.succeed(f"test -f {consume}/batch/scan2.pdf")
 
 with subtest("samba: deletes go into the formerly root-owned #recycle trees, nothing is purged"):
     nas.succeed(smb("jonaa", "Archive", "cd sub; del file.txt"))

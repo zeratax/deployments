@@ -258,16 +258,17 @@ tree and the rescue entry (and leaves BOOT_TO_FW_UI armed until 06).
 
 06 checks the rescue entry 05 made and the preference pointing at it, then makes NixOS the
 **one-shot** (the only thing systemd-boot ranks higher). So the first NixOS boot is the only
-one that does not fall back: if it never reaches `boot-complete.target` (base.nix's health
-gate: sshd up, lan0 addressed; a panic; the watchdog), the next boot is the installer,
-reachable over ssh (with fresh host keys: then `-o StrictHostKeyChecking=no
--o UserKnownHostsFile=/dev/null`, no agent forwarding). A healthy boot drops the preference on
-its own (`nas-cutover-boot-default`), and loader.conf's newest generation is preferred again.
-To give NixOS another try from the rescue installer instead: `bootctl set-oneshot <its entry
-id>` (the file name in `loader/entries/` without `+N-M`) and reboot; to leave the rescue for
-good, delete the preference (`f=/sys/firmware/efi/efivars/LoaderEntryPreferred-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f;
+one that does not fall back: if it never comes up (a panic, the watchdog, base.nix's health
+gate failing: sshd up, lan0 addressed), the next boot is the installer, reachable over ssh
+(with fresh host keys: then `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null`, no
+agent forwarding). **The preference stays until `nas-cutover-first-boot` passes** (§5): until
+then every reboot, planned or not, boots the rescue installer. To give NixOS another try from
+the rescue installer: `bootctl set-oneshot <its entry id>` (the file name in `loader/entries/`
+without `+N-M`) and reboot; to leave the rescue for good, delete the preference
+(`f=/sys/firmware/efi/efivars/LoaderEntryPreferred-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f;
 chattr -i $f; rm $f`). The rescue entry takes ~660 MiB of the 1 GiB ESP, room for about five
-NixOS generations: `--finalize` (below) before many rebuilds.
+distinct NixOS kernel+initrd pairs (~55 MiB each): `--finalize` (below) before many rebuilds
+(the helper warns below 150 MiB free).
 
 ## 5. First boot
 
@@ -276,32 +277,47 @@ ssh -F /dev/null jonaa@192.168.178.161   # same host key as UGOS's
 sudo nas-cutover-first-boot              # docker clean-up and start, then the verification
 ```
 
-At boot: the pools mount (pool1 ~100 s), `nas-roots-*` re-apply the rules, the smbpasswd is
-imported into Samba's passdb once (`nas-cutover-smbpasswd`), docker starts the containers whose
-restart policy says so, jonaa's user units start (linger), and a healthy boot pushes "NAS:
-NixOS booted". Docker may start right away: 04 fixed and checked the share roots before the
-boot, which is what CUTOVER-NOTES-services.md wanted the masked first boot for.
+If jonaa's login hangs (his home is on pool1, which takes ~100 s to mount), log in as root
+instead. At boot: the pools mount, `nas-roots-*` re-apply the rules, the smbpasswd is imported
+into Samba's passdb once (`nas-cutover-smbpasswd`; every account of the file must land there),
+docker starts the containers whose restart policy says so, jonaa's user units start (linger).
+Docker may start right away: 04 fixed and checked the share roots before the boot, which is
+what CUTOVER-NOTES-services.md wanted the masked first boot for.
 
 The helper `docker rm -f`s the dropped containers (firefox-app-1, wyoming-whisper,
 wyoming-canary, kokoro-onnx, wyoming_openai_onnx; firefox-app-1 has `restart: always` and is
-up for the minutes in between), runs `docker compose up -d --no-recreate` in every managed
-stack (Traefik and nas-watchdog exited during UGOS's last shutdown; `--no-recreate` because
-Compose 5 may hash the config differently from UGOS's 2.26 and would recreate the container),
-lists `/home/jonaa/firefly` and `~/projects/agent-bridge` without starting them, waits for the
-healthchecks (`--wait 10` minutes), and verifies: pools mounted and stock, the roots and
-libraries 0770 jonaa:admin, the import, every share over SMB as jonaa (with his NT hash from
-passdb) and personal_folder as ingo, no share refused by nas-smb-guard, docker on
-`/volume2/@docker` with overlay2, every container that was up on UGOS up again, none unhealthy,
-the tailscale container running, `upsc ups0`, jonaa's user manager with no unit shadowed from
-`~/.config/systemd/user`, the backup/scrub/btrbk timers scheduled, the `::155` address on
-lan0, and a test push. `RESULT: PASS` with warnings is the normal outcome (failed user units
-need their per-project fixes, see CUTOVER-NOTES-services.md). Log: `/var/log/nas-cutover/`.
+up for the minutes in between), then `docker start`s exactly the containers that were Up in
+UGOS's pre-kexec picture and are not running now (expected: Traefik and nas-watchdog, both
+`unless-stopped`), logging each. No compose: Compose 5 would create missing services under
+the directory's project name, may recreate networks over a changed config hash, pulls missing
+images and prompts on a TTY. `/home/jonaa/firefly` and `~/projects/agent-bridge` are
+Jona's: the helper lists them and never starts them; dockerd may, by their restart policy, as
+on UGOS. Then it waits for the healthchecks (`--wait 10` minutes) and verifies: pools mounted
+and stock, the roots and libraries 0770 jonaa:admin, every account of the import in passdb,
+every share over SMB as jonaa (with his NT hash from passdb) and personal_folder as ingo, no
+share refused by nas-smb-guard, docker on `/volume2/@docker` with overlay2, every container
+that was up on UGOS up again, none unhealthy, the tailscale container running,
+Paperless/consume's ACL and an SMB write and delete there as jonaa (Paperless chowns consume to
+0:0 at every start; the ACL from 04 is how SMB writes there), `upsc ups0`, jonaa's user manager
+with no unit shadowed from `~/.config/systemd/user`, the backup/scrub/btrbk timers scheduled,
+the `::155` address on lan0, the ESP's free space, and a test push (sent; check the phone).
+`RESULT: PASS` with warnings is the normal outcome (failed user units need their per-project
+fixes, see CUTOVER-NOTES-services.md). Log: `/var/log/nas-cutover/`.
+
+**A run that passes ends the rescue preference**: from then on reboots boot NixOS. Until then
+every reboot boots the rescue installer, and that is the way out if NixOS is up but the pools
+or docker are broken: leave the preference and reboot (or `bootctl set-oneshot
+nas-installer-rescue.conf && systemctl reboot` once it is gone), then roll back from the
+rescue installer (§6).
 
 Once all is well (a reboot or two, the services fine): `sudo nas-cutover-first-boot --finalize`
 removes the rescue entry from the ESP (it would crowd out NixOS generations) and the staged
 smbpasswd copy. Keep `/volume2/nixos-migration` (records, state, the installer tree) and
 `/volume1/nixos-migration` (the docker-meta tar) until the burn-in is over: the rollback needs
-them.
+them. **security-watch runs with `DRY_RUN=1` during the burn-in** (`../user-services.nix`): a
+real run would pull and recreate allowlisted containers and prune their `:sw-rollback` images,
+which a later rollback to UGOS needs. Remove that line once the burn-in is over (after
+`--finalize`).
 
 ## 6. Rollback
 
@@ -377,41 +393,48 @@ and a UGOS-like system disk. A "surface" VM on the same LAN segment pulls the im
 it, copies the tree, pushes the closure and streams the image back, always with
 StrictHostKeyChecking against the stand-in's key. Three cycles:
 
-1. 00 → 04, then the rollback before 05. The launcher packs the secrets and leaves none in
-   /dev/shm; 00 finds the keys in use and the sops recipient; 02 writes only the member
-   partitions (a write to an HDD's p1, the system disk or the USB disk is EPERM, udev change
-   events do not undo the allowlist); 03 clears pool2 before pool1, mounts, matches restic,
-   disables quotas and holds the image (the dead-man and a heat episode do not reboot; the
-   fake it87 channels go to 255); 04 fixes roots and libraries, normalizes, chmods, moves aside,
-   tars docker's metadata, the records land in root-only 0700 directories, and every share's
-   guard accepts. After the reboot the stand-in finds both pools with the UGACL bit and **the
+1. 00 → 04, then the rollback before 05 (02, 04 and the rollback detached: `installer-run`,
+   `installer-wait`). The launcher packs the secrets and leaves none in /dev/shm; 00 finds the
+   keys in use and the sops recipient; 02 saves the five GPTs, records every superblock copy
+   (flags, UGREEN tail), and writes only the member partitions (a write to an HDD's p1, the
+   system disk or the USB disk is EPERM, udev change events do not undo the allowlist); 03
+   finds every copy as UGOS left it, arms BOOT_TO_FW_UI, clears pool2 before pool1 (every copy
+   `0x361` and a zero tail after it), mounts, matches restic, disables quotas and holds the
+   image (the dead-man and a heat episode do not reboot; the fake it87 channels go to 255); 04
+   fixes roots and libraries, normalizes, chmods, gives consume its ACL, moves aside, tars
+   docker's metadata, the records land in root-only 0700 directories, and every share's guard
+   accepts. The rollback finds every superblock copy as before the cutover and clears
+   BOOT_TO_FW_UI. After the reboot the stand-in finds both pools with the UGACL bit and **the
    owner/mode/type listing of every entry on both pools identical to the one taken at
-   provisioning**.
+   provisioning**, POSIX ACLs included (04's on consume is gone).
 2. 00 → 05 (tree and closure copied in; `--check` first: the EFI write test, the tree, no raw
    hash printed; wrong tokens refused; `--image-verified` from verify-image's `VERIFIED`
    line): discard, disko, the fresh-filesystem checks, systemd-boot and the rescue entry as the
-   default before nixos-install and still there after it, the tree out of /volume2/tmp; 01
-   then refuses the disk. The rollback with the image streamed from surface: the pools get
-   their bit back before the image is written, the tree goes back, **the system disk is
+   preferred entry before nixos-install and still there after it, BOOT_TO_FW_UI cleared, the
+   tree out of /volume2/tmp; 01 then refuses the disk. The rollback with the image streamed
+   from surface: the pools get their bit back before the image is written, BOOT_TO_FW_UI is
+   armed before the dd and cleared at the end, the tree goes back, **the system disk is
    byte-identical to the original**, the boot order is the one 00 recorded, a second run in
    the same boot needs no image, and the listing is identical again.
-3. 00 → 06 and the reboot. Host side, with the VM down: the USB disk is byte-identical, and
-   every data disk is byte-identical **outside its md member partition** (GPT, `UGREEN-PRO`
-   p1, the backup GPT), after all three cycles. That is what may change and what may not: md
-   member partitions (md metadata, btrfs), the system disk (05). Then a second VM boots the
-   same disks through OVMF from the system NVMe: systemd-boot from the EFI entry bootctl
-   created, the installed toplevel, the health gate and `nas-cutover-boot-default` dropping the
-   rescue preference, UGOS's host key, sops-nix secrets decrypted with it, the pools mounted,
+3. 00 → 06 and the reboot, BOOT_TO_FW_UI not armed. Host side, with the VM down: the USB disk
+   is byte-identical, and every data disk is byte-identical **outside its md member
+   partition** (GPT, `UGREEN-PRO` p1, the backup GPT), after all three cycles. That is what
+   may change and what may not: md member partitions (md metadata, btrfs), the system disk
+   (05). Then a second VM boots the same disks through OVMF from the system NVMe: systemd-boot
+   from the EFI entry bootctl created, the installed toplevel, the health gate, the rescue
+   still preferred, UGOS's host key, sops-nix secrets decrypted with it, the pools mounted,
    Samba with the imported UGOS hashes for every share (a former mode-000 library listed over
    SMB), ingo kept out of Archive, no guard refusal, jonaa's user units from /etc (not the
    UGOS copies), `::155` from SLAAC, docker on the old data-root, `nas-cutover-first-boot`
-   PASS and its push arriving. A first boot that dies before it is healthy lands in the
+   PASS (consume's ACL, an SMB write and delete there, its push arriving) and only then the
+   rescue no longer preferred. A first boot that dies before it is healthy lands in the
    rescue installer, whose 02 holds the image; `--finalize` removes the rescue entry.
 
 It cannot prove: the real firmware's handling of the boot entry (06 checks BootOrder, and
-bootctl also installs the fallback BOOTX64.EFI), EFI variables after UGOS's kexec (00 checks
-them first thing, 05 writes a scratch one), the 38 TB-scale timings, the real btrfstune on the
-real pools (the dry run rehearsed it on overlays), UGREEN's quota trees, real containers and
-compose 5 against UGOS's stacks, real SMB clients, the UPS, the fans under it87, tailscale, a
-reset inside the two windows in which nothing boots, and how UGOS would react to pools whose
-bit was cleared (it never sees them: the hold, the rollback).
+bootctl also installs the fallback BOOTX64.EFI) and of BOOT_TO_FW_UI (OVMF offers it; no reset
+happens while it is armed), EFI variables after UGOS's kexec (00 checks them first thing, 05
+writes a scratch one), the 38 TB-scale timings, the real btrfstune on the real pools (the dry
+run rehearsed it on overlays), UGREEN's quota trees, real containers against UGOS's stacks
+(Paperless's chown of consume included), real SMB clients, the UPS, the fans under it87,
+tailscale, a reset inside the two windows in which nothing boots, and how UGOS would react to
+pools whose bit was cleared (it never sees them: the hold, the rollback, BOOT_TO_FW_UI).

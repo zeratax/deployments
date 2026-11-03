@@ -9,7 +9,9 @@
     enable = true;
     # Not 20: a distinct kernel+initrd pair is ~55 MiB (measured), 20 of them would not fit the
     # 1 GiB ESP, and a full ESP makes `switch`/deploy fail at the bootloader step. 15 leaves room
-    # for the extra generation during an install and for the initrd growing.
+    # for the extra generation during an install and for the initrd growing. Until
+    # `nas-cutover-first-boot --finalize`, the cutover's rescue installer (~660 MiB) shares the ESP:
+    # room for about five distinct pairs; the helper warns below 150 MiB free.
     configurationLimit = 15;
     # Headless box: otherwise `init=/bin/sh` can be appended at the boot menu (root, no password).
     editor = false;

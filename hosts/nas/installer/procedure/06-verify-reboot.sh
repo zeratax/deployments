@@ -12,10 +12,10 @@
 #    the preferred-entry variable pointing at it;
 #  - the pools still as 04 left them (every share's nas-smb-guard accepts).
 # Then NixOS becomes the one-shot entry: the first NixOS boot is the only one that does not fall
-# back. If it never reaches boot-complete.target (health gate failed, panic, watchdog), the
-# next boot is the rescue installer, reachable over ssh. A healthy boot drops the preference
-# (cutover.nix, nas-cutover-boot-default), and loader.conf's newest generation takes over. Last,
-# the logs to pool2, everything unmounted and stopped, and `systemctl reboot`.
+# back. If it never comes up (health gate failed, panic, watchdog), the next boot is the rescue
+# installer, reachable over ssh. The preference stays until `nas-cutover-first-boot` passes on
+# NixOS (cutover.nix): until then every reboot boots the rescue. Last, the logs to pool2,
+# everything unmounted and stopped, BOOT_TO_FW_UI cleared, and `systemctl reboot`.
 #
 # Usage: installer-06-verify-reboot [--no-reboot]
 # (pass/warn/fail always return 0, so `cond && pass || fail` is a safe if/else: SC2015 off.)

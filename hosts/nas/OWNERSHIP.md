@@ -101,7 +101,7 @@ It writes a record of every changed path to `/volume2/nixos-migration/ownership-
 | `Media/{Shows,Sendungen,Movies,Filme,Anime Movies,Music}` | 23,647, 21,678, 5,736, 1,732, 752, 12 | Jellyfin sidecars (below); new ones keep arriving as root, so a chown only clears the backlog. Real root-owned user data across the six: 14 videos (all in `Shows`) and 25 other files |
 | `Media/encodes` | 30 | outputs of ffmpeg that `media-encoder` (a jonaa user unit) execs inside the root Jellyfin container: they are root-written by design |
 | `Media/.recycle` | 5 | leftover; the Media share has no recycle VFS |
-| `Paperless/consume` | 1 | `consumeRules` in `storage.nix` sets 2770 jonaa:admin (also after the normalization) |
+| `Paperless/consume` | 1 | stays root's: Paperless (root, `USERMAP_UID=0`) chowns it to 0:0 at every start. SMB and the scanner write through a POSIX ACL (`g:admin:rwx`, default too) that the installer's 04 sets, recording the old ACL for the rollback |
 | share roots (7), `/home/jonaa`, `/home/ingo` | 1 (Unsorted's root) | tmpfiles rules `50-nas-roots`. The six pool1 share roots are absent from the lists only because dry-run step 05 had already handed them to `1000:10 0770` on the overlay; `05c-key-paths.txt` has their raw state, `0:0 770` |
 | bodies of Archive, Games, Projects, Resources | 0 | nothing root-owned outside `#recycle` |
 | body of `/home/ingo` | 0 | only his `#recycle` is root-owned (he is not in `@admin`, so never wrote as uid 0) |
@@ -283,9 +283,13 @@ The unit never changes a mode. These need a decision or a separate step (they do
   so everything in the chowned bins gets a fresh 30 days: no change, the grace period starts at the
   cutover anyway. btrbk snapshots of `@home/jonaa`, `Archive`, `Paperless`, `Projects`, `Resources`,
   `Games` keep the old metadata: tens of MB of copy-on-write (estimate, not measured).
-- **Run it once, late:** after UGOS's last shutdown (UGOS keeps creating uid 0 files until then) and
-  with `docker.socket`/`docker.service` still masked, so no container writes during the walk. A tree
-  with a record is skipped on a second run (delete its record to redo it). Anything created root-owned
+- **Run it once, late:** after UGOS's last shutdown (UGOS keeps creating uid 0 files until then),
+  with no container running: the installer's step 04 runs it before the first NixOS boot. A tree
+  with a record is not walked again: a second run applies the record again (which finishes a run
+  that was cut short); delete the record to redo the walk. **Never on the live system after the
+  cutover:** by then root containers have re-created root-owned files at recorded paths, and the
+  re-applied records would hand those to jonaa. `nas-normalize-ownership.service` refuses once
+  `/volume2/nixos-migration/cutover/04-done` exists. Anything created root-owned
   outside the listed paths after the dry run (a new top-level folder in the home, a new Media library)
   is not covered; re-run the inventory for those two trees right before the cutover.
 - **Stage B:** Paperless to uid 1002 needs its own chown of `Paperless/media` (668 entries today) and

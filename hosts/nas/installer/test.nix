@@ -125,9 +125,8 @@ let
           # The 8 GiB swapfile does not fit the test's system disk.
           disko.devices.disk.system.content.partitions.root.content.subvolumes."@swap".swap.swapfile.size =
             lib.mkForce "64M";
-          # No real stacks in the replica: one dir without a compose file, nothing to remove.
+          # No real containers in the replica: nothing to remove, nothing to start.
           nas.cutover = {
-            stacks = lib.mkForce [ "/volume2/docker/teststack" ];
             manualStacks = lib.mkForce [ "/home/jonaa/firefly" ];
             droppedContainers = lib.mkForce [ "firefox-app-1" ];
           };
@@ -1013,8 +1012,8 @@ pkgs.testers.runNixOSTest {
           installed.succeed("test \"$(readlink -f /run/booted-system)\" = " + TARGET)
           installed.succeed("bootctl status >&2")
           installed.wait_for_unit("boot-complete.target")
-          installed.wait_until_succeeds("journalctl -b -u nas-cutover-boot-default | grep -q 'no longer the preferred entry'", timeout=120)
-          installed.succeed("test ! -e ${loaderVar "LoaderEntryPreferred"} && test ! -e ${loaderVar "LoaderEntryDefault"}")
+          # A healthy boot leaves the rescue preferred: only a passing nas-cutover-first-boot ends that.
+          installed.succeed("test \"$(tail -c +5 ${loaderVar "LoaderEntryPreferred"} | tr -d '\\000')\" = nas-installer-rescue.conf")
           assert installed.succeed("cat /etc/ssh/ssh_host_ed25519_key.pub").split()[:2] == pathlib.Path(ID + "/ssh_host_ed25519_key.pub").read_text().split()[:2]
           installed.succeed("test -s /run/secrets/ha-token")  # sops-nix decrypted with the carried-over key
 
@@ -1038,8 +1037,11 @@ pkgs.testers.runNixOSTest {
           out = installed.succeed("nas-cutover-first-boot --wait 1 2>&1")
           print(out)
           assert "RESULT: PASS" in out, out
+          for want in ["Paperless/consume: group admin rwx through the ACL", "wrote and deleted a file in Paperless/consume",
+                       "Samba account ingo (from UGOS) is in passdb", "LoaderEntryPreferred no longer names the rescue installer"]:
+              assert want in out, want
+          installed.succeed("test ! -e ${loaderVar "LoaderEntryPreferred"}")
           installed.wait_until_succeeds("grep -q 'first NixOS boot' /var/lib/fake-ha/requests.jsonl", timeout=60)
-          installed.succeed("grep -q 'NixOS booted' /var/lib/fake-ha/requests.jsonl")
 
       with subtest("rescue: a first boot that never gets healthy falls back to the installer on the ESP"):
           # 05's and 06's variables again: the rescue preferred, NixOS the one-shot.
@@ -1068,7 +1070,7 @@ pkgs.testers.runNixOSTest {
           # Cleared pools and NixOS on the system disk: held, no dead-man reboot from here on.
           installed.succeed("grep -q 'pool2 has no UGACL bit' /run/installer/hold.d/pools-modified")
           installed.succeed("grep -q \"disko's partitions\" /run/installer/hold.d/pools-modified")
-          # What a healthy NixOS boot does (nas-cutover-boot-default): the rescue no longer preferred.
+          # What a passing nas-cutover-first-boot does: the rescue no longer preferred.
           installed.succeed("chattr -i ${loaderVar "LoaderEntryPreferred"} && rm ${loaderVar "LoaderEntryPreferred"}")
           installed.shutdown()
 
@@ -1076,6 +1078,10 @@ pkgs.testers.runNixOSTest {
           installed.start()
           installed.wait_for_unit("multi-user.target")
           installed.succeed("test \"$(readlink -f /run/booted-system)\" = " + TARGET)
+          # The entry was blessed at the first boot: no boot counting now, so nothing pulls in
+          # boot-complete.target or the health gate (whose failure would reboot).
+          for unit in ["boot-complete.target", "nas-boot-health.service"]:
+              installed.succeed(f"test \"$(systemctl show -p ActiveState --value {unit})\" = inactive")
           out = installed.succeed("nas-cutover-first-boot --finalize 2>&1")
           assert "RESULT: PASS" in out, out
           installed.succeed("test ! -e /boot/loader/entries/nas-installer-rescue.conf && test ! -e /boot/EFI/nas-installer")

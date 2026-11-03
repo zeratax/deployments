@@ -96,13 +96,12 @@ No secrets here.
 
 ## First boot: docker
 
-- **Keep `docker.socket` and `docker.service` masked until the share-root fix has run and been verified.**
-  The arr stack runs as uid 1000 and must not start before the share roots of `/volume1` are `jonaa:admin 0770`
-  again (docker is ordered after `nas-roots-{volume1,volume2,home}.service`, but the first boot is the moment
-  to be certain): boot once with `systemd.mask=docker.socket systemd.mask=docker.service` on the kernel
-  command line (systemd-boot: `e` on the entry). That masks them for this boot only
-  (systemd-debug-generator). Look at `ls -ld /volume1/* /volume2/*` and the status of the `nas-roots-*`
-  services, then reboot without the parameter. The same trick keeps docker out of a dry run.
+- **No masked first boot.** The arr stack runs as uid 1000 and must not start before the share roots of
+  `/volume1` are `jonaa:admin 0770` again. The installer's step 04 fixes and checks them on the cleared pools
+  before NixOS ever boots, and docker is ordered after `nas-roots-{volume1,volume2,home}.service` on every
+  boot, so docker may start with the first boot. (The old way to hold it back, `systemd.mask=docker.socket
+  systemd.mask=docker.service` typed with `e` at the boot menu, does not work: systemd-boot's editor is off,
+  `hardware.nix`. The dry run's image starts docker only in a network namespace of its own, its step 07.)
 - docker is `virtualisation.docker` with `data-root=/volume2/@docker`, `storage-driver=overlay2`, containerd
   snapshotter off. `docker.service` has `Requisite=` + `After=` on `volume1.mount volume2.mount home.mount`
   (NOT `RequiresMountsFor=`, which would MOUNT a pool you unmounted on purpose, e.g. for a `btrfs check`, as
@@ -127,7 +126,10 @@ No secrets here.
   want them, and only ever start them on the overlay, never with the real pools mounted rw.
 - **No blanket `docker compose up -d` right after the cutover.** The plugin is Compose 5.x now (UGOS had
   v2.26.1); the `com.docker.compose.config-hash` it computes can differ, and `up` then RECREATES the container.
-  Use `--no-recreate` (or `docker compose config --hash '*'` against the label) until you know.
+  Even `--no-recreate` creates missing services under the directory's project name, may recreate networks
+  whose config hash changed, pulls missing images and prompts on a TTY. So `nas-cutover-first-boot` uses no
+  compose at all: it `docker start`s exactly the containers that were Up in the before-picture and are not
+  running. By hand, compare `docker compose config --hash '*'` against the label first.
 - The daemon answers API >= 1.40 (26.1 answered >= 1.24). Only two containers talk to the socket: Traefik
   (negotiates) and nas-watchdog (raw, unversioned HTTP), so nothing should notice; if a client ever complains
   "too old", `virtualisation.docker.daemon.settings.min-api-version = "1.24"` restores the old floor.

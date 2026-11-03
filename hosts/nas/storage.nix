@@ -130,8 +130,8 @@ let
     lib.genAttrs shareRoots (_: rootMode "0770" "jonaa" "admin")
     // lib.genAttrs mediaLibraries (_: rootMode "0770" "jonaa" "admin")
     // {
-      # (Paperless/consume: see consumeRules.) Same treatment for the homes: createHome is
-      # off (users.nix), so nothing else ever fixes them. Modes as measured on UGOS.
+      # Same treatment for the homes: createHome is off (users.nix), so nothing else ever
+      # fixes them. Modes as measured on UGOS. (Paperless/consume: no rule, see below.)
       "/home/jonaa" = rootMode "0700" "jonaa" "admin";
       "/home/ingo" = rootMode "0770" "ingo" "admin";
     };
@@ -144,16 +144,11 @@ let
   );
   tmpfiles = "${config.systemd.package}/bin/systemd-tmpfiles";
 
-  # The scanner drops files into Paperless/consume over SMB (as `paperless`, forced to
-  # jonaa:admin); setgid keeps new subdirectories in group admin for the root-run consumer.
-  # It sits below a share root that becomes jonaa's, and systemd-tmpfiles refuses to step
-  # from a jonaa-owned directory into a root-owned one ("unsafe path transition"). So the
-  # rule has its own file, applied before the share roots (on the first mount Paperless is
-  # still root's) and again after the normalization; it stays out of /etc/tmpfiles.d, where
-  # it would make the boot-time systemd-tmpfiles-setup fail until then.
-  consumeRules = pkgs.writeText "nas-consume.conf" ''
-    z /volume1/Paperless/consume 2770 jonaa admin -
-  '';
+  # Paperless/consume gets no rule: Paperless runs as root inside its container
+  # (USERMAP_UID=0) and chowns consume to 0:0 at every start, and a rule into that root-owned
+  # directory below a jonaa-owned share root trips tmpfiles' unsafe-path-transition check. The
+  # scanner and SMB (forced to jonaa:admin) write there through a POSIX ACL (g:admin:rwx, the
+  # default ACL too) that the installer's step 04 sets once; the chown leaves it alone.
 
   # systemd-tmpfiles-setup runs once at boot and does not wait for the pools, and the
   # first mount after the flag clear happens by hand. So re-apply the rules each time one
@@ -168,12 +163,12 @@ let
       wantedBy = [ (mountUnit mountPoint) ];
       after = [ (mountUnit mountPoint) ];
       unitConfig.ConditionPathIsMountPoint = mountPoint;
-      # No onFailure: a pool that is not there is nas-pools-check's to report.
+      # A pool that is not there is nas-pools-check's to report (the condition skips the unit);
+      # a failing rule is a push.
+      onFailure = [ notify.onFailure ];
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = lib.optional (mountPoint == "/volume1") "-${tmpfiles} --create ${consumeRules}" ++ [
-          "${tmpfiles} --create --prefix=${mountPoint} /etc/tmpfiles.d/${rootsRules}.conf"
-        ];
+        ExecStart = "${tmpfiles} --create --prefix=${mountPoint} /etc/tmpfiles.d/${rootsRules}.conf";
       };
     };
 
@@ -241,8 +236,6 @@ let
       xargs -0 -r chown --no-dereference --from=0:0 "$owner" < "$record.paths0"
       echo "$tree: $(tr -cd '\0' < "$record.paths0" | wc -c) entries now $owner, record $record.txt"
     done
-    # consume may only now be jonaa's (see consumeRules).
-    ${tmpfiles} --create ${consumeRules}
   '';
   # Container data and UGOS internals (snapshots, @docker, ...): root-owned files there
   # belong to root processes.
@@ -503,6 +496,15 @@ in
             onFailure = [ notify.onFailure ];
             serviceConfig = {
               Type = "oneshot";
+              # Not on the live system once the cutover has run it (the installer's 04 calls the
+              # script directly): by then root containers have recreated root-owned files at
+              # recorded paths, and a re-run would hand those to jonaa too.
+              ExecStartPre = pkgs.writeShellScript "nas-normalize-ownership-guard" ''
+                if [ -e ${recordsDir}/cutover/04-done ]; then
+                  echo "refused: the cutover normalized these trees already (${recordsDir}/cutover/04-done); do not run this on the live system (OWNERSHIP.md)" >&2
+                  exit 1
+                fi
+              '';
               ExecStart = normalizeScript; # see its definition; the installer runs it too
             };
           };
@@ -510,11 +512,13 @@ in
 
     # What the installer's step 04 runs on the freshly cleared pools (../installer), so the
     # first NixOS boot finds them exactly as the units below would leave them: the same tmpfiles
-    # rules as nas-roots-* (share roots, homes, Media libraries; Paperless/consume) and the same
-    # normalization script with the same list (null while the list is empty).
+    # rules as nas-roots-* (share roots, homes, Media libraries) and the same normalization script
+    # with the same list (null while the list is empty). `roots`: the share roots and libraries
+    # those rules make 0770 jonaa:admin (the first-boot helper checks them).
     system.build.nasCutover = {
       rootsRules = rootsRulesFile;
-      inherit consumeRules recordsDir;
+      roots = shareRoots ++ mediaLibraries;
+      inherit recordsDir;
       normalizeOwnership = if normalize.paths == [ ] then null else normalizeScript;
     };
 

@@ -1,10 +1,11 @@
 # The cutover's footprint in the NAS config (installer RUNBOOK, ./installer):
 #  - the ownership normalization list (OWNERSHIP.md): the installer's step 04 runs storage.nix's
 #    nas-normalize-ownership logic with it, before the first boot;
-#  - first boot: the one-time import of UGOS's smbpasswd the installer staged, and, once a boot
-#    passed the health gate (base.nix), dropping the rescue installer as the preferred boot entry;
-#  - `nas-cutover-first-boot`, the operator's first-boot helper (docker clean-up and start, and
-#    the verification); see ./cutover-first-boot.sh.
+#  - first boot: the one-time import of UGOS's smbpasswd the installer staged;
+#  - `nas-cutover-first-boot`, the operator's first-boot helper (docker clean-up and start, the
+#    verification, and once all of it passes, the rescue installer no longer preferred at boot);
+#    see ./cutover-first-boot.sh. Nothing here runs at every boot: boot-complete.target (and with
+#    it base.nix's health gate) stays pulled in only by boot counting.
 {
   config,
   lib,
@@ -18,9 +19,6 @@ let
   # The UGOS hashes the installer copied from its RAM to the new root (step 05). Imported once,
   # then renamed, so the unit's condition is false from then on.
   staged = "/var/lib/nas-cutover/smbpasswd";
-
-  # systemd-boot's vendor GUID (LoaderEntryPreferred, LoaderEntryDefault, LoaderEntryOneShot).
-  loaderGuid = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
   # Shares the helper lists over SMB: every pool share as jonaa, personal_folder per home user.
   shares =
@@ -49,36 +47,17 @@ let
     NAS_RESCUE_ENTRY = cfg.rescueEntry;
     NAS_ESP = config.boot.loader.efi.efiSysMountPoint;
     NAS_IPV6_SUFFIX = lib.removePrefix "static:" config.systemd.network.networks."10-lan0".ipv6AcceptRAConfig.Token;
+    # SMB writes there through the ACL the installer's 04 set (storage.nix).
+    NAS_CONSUME_DIR = "/volume1/Paperless/consume";
   };
   arrays = {
-    NAS_STACKS = cfg.stacks;
     NAS_MANUAL_STACKS = cfg.manualStacks;
     NAS_DROPPED = cfg.droppedContainers;
     NAS_SHARES = shares;
     NAS_USER_UNITS = cfg.userUnits;
     NAS_TIMERS = cfg.timers;
     # Share roots and Media libraries: tmpfiles makes them 0770 jonaa:admin (storage.nix).
-    NAS_ROOTS =
-      map (s: "/volume1/${s}") [
-        "Media"
-        "Archive"
-        "Paperless"
-        "Projects"
-        "Resources"
-        "Games"
-      ]
-      ++ [ "/volume2/Unsorted" ]
-      ++ map (l: "/volume1/Media/${l}") [
-        "Anime"
-        "Books"
-        "Filme"
-        "Movies"
-        "Music"
-        "Photos"
-        "Sendungen"
-        "Shows"
-        "unsorted"
-      ];
+    NAS_ROOTS = config.system.build.nasCutover.roots;
   };
 
   firstBoot = pkgs.writeShellApplication {
@@ -94,6 +73,7 @@ let
       util-linux
       btrfs-progs
       e2fsprogs # chattr: efivarfs keeps systemd-boot's variables immutable
+      acl # getfacl
       samba # pdbedit, smbclient
       nut # upsc
       config.virtualisation.docker.package
@@ -112,14 +92,10 @@ in
   imports = [ ./notify.nix ];
 
   options.nas.cutover = {
-    stacks = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      description = "Compose stacks nas-cutover-first-boot starts with `docker compose up -d --no-recreate` (README § Containers).";
-    };
     manualStacks = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      description = "Compose stacks Jona starts himself: listed by the helper, never touched.";
+      description = "Compose stacks Jona starts himself: the helper lists them and never starts their containers (dockerd may, by their restart policy, as on UGOS).";
     };
     droppedContainers = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -181,25 +157,6 @@ in
 
     # ── Docker after the first boot (README § Containers) ─────────────────────────────────────
     nas.cutover = {
-      stacks = map (s: "/volume2/docker/${s}") [
-        "traefik"
-        "crowdsec"
-        "tailscale"
-        "ddns"
-        "arr-stack"
-        "arr-stack/trmnl-plugin-servarr/collector"
-        "jellyfin"
-        "jellystat"
-        "immich"
-        "paperless"
-        "ghostfolio"
-        "radicale"
-        "nas-watchdog"
-        "ollama-embed"
-        "wyoming-onnx-asr"
-        "wyoming-piper"
-        "wyoming-qwen3-asr"
-      ];
       manualStacks = [
         "/home/jonaa/firefly"
         "/home/jonaa/projects/agent-bridge"
@@ -254,51 +211,12 @@ in
         pdbedit -s /etc/samba/smb.conf -i smbpasswd:${staged} -e tdbsam
         accounts=$(pdbedit -s /etc/samba/smb.conf -L | cut -d: -f1 | tr '\n' ' ')
         echo "Samba accounts now: $accounts"
-        grep -q '^jonaa:' <(pdbedit -s /etc/samba/smb.conf -L) || { echo "jonaa was not imported" >&2; exit 1; }
-        mv ${staged} ${staged}.imported
-      '';
-    };
-
-    # ── First boot: the rescue installer stops being preferred once a boot is healthy ──────────
-    # Step 05 makes the rescue installer on the ESP the preferred entry (LoaderEntryPreferred:
-    # systemd-boot ranks it above loader.conf's `preferred` generation and every default), 06
-    # NixOS the one-shot: a first boot that never reaches boot-complete.target (base.nix: sshd
-    # up, lan0 addressed; panic, watchdog) lands in the installer on the next reset instead of
-    # retrying. A boot that does reach it drops the variable; loader.conf's newest generation is
-    # preferred again. (bootctl has no verb for LoaderEntryPreferred: the file goes directly.)
-    systemd.services.nas-cutover-boot-default = {
-      description = "Cutover: stop preferring the rescue installer after a healthy boot";
-      wantedBy = [ "multi-user.target" ];
-      requires = [ "boot-complete.target" ];
-      after = [ "boot-complete.target" ];
-      unitConfig.ConditionPathExists = map (v: "|/sys/firmware/efi/efivars/${v}-${loaderGuid}") [
-        "LoaderEntryPreferred"
-        "LoaderEntryDefault"
-      ];
-      path = [
-        pkgs.coreutils
-        pkgs.e2fsprogs
-      ];
-      serviceConfig.Type = "oneshot";
-      script = ''
-        dropped=0
-        for v in LoaderEntryPreferred LoaderEntryDefault; do
-          f=/sys/firmware/efi/efivars/$v-${loaderGuid}
-          [ -e "$f" ] || continue
-          entry=$(tail -c +5 "$f" | tr -d '\0')
-          if [ "$entry" = ${lib.escapeShellArg cfg.rescueEntry} ]; then
-            chattr -i "$f" 2>/dev/null || true
-            rm -f "$f"
-            echo "this boot is healthy: $v no longer names the rescue installer"
-            dropped=1
-          else
-            echo "$v is '$entry', not the rescue installer: left alone"
-          fi
+        missing=""
+        for u in $(grep -v '^#' ${staged} | cut -d: -f1); do
+          pdbedit -s /etc/samba/smb.conf -L -u "$u" >/dev/null 2>&1 || missing="$missing $u"
         done
-        if [ "$dropped" = 1 ]; then
-          echo "the rescue installer is no longer the preferred entry"
-          ${notify.command} "NAS: NixOS booted" "The boot passed the health gate; the rescue installer is no longer preferred. Next: nas-cutover-first-boot." || true
-        fi
+        [ -z "$missing" ] || { echo "not imported:$missing" >&2; exit 1; }
+        mv ${staged} ${staged}.imported
       '';
     };
   };

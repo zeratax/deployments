@@ -493,7 +493,14 @@ in
           pkgs.jujutsu
           docker
         ];
-        environment.NIX_PATH = nixPath;
+        environment = {
+          NIX_PATH = nixPath;
+          # BURN-IN ONLY, remove after `nas-cutover-first-boot --finalize` (installer RUNBOOK):
+          # a real run pulls and recreates allowlisted containers and prunes their :sw-rollback
+          # images, which would break a later rollback to UGOS (images gone, databases migrated
+          # forward).
+          DRY_RUN = "1";
+        };
         # It recreates containers from the compose dirs on pool2.
         unitConfig = needs [
           "/home"

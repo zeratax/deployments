@@ -2,20 +2,25 @@
 # nas-cutover-first-boot: run by hand, as root, after the first boot of NixOS (installer
 # RUNBOOK, "First boot"). Safe to re-run. Packaged by cutover.nix, which sets the NAS_* facts.
 #
-#   nas-cutover-first-boot [--wait MINUTES]   docker clean-up and start, then verify
+#   nas-cutover-first-boot [--wait MINUTES]   docker clean-up and start, then verify; on PASS the
+#                                              rescue installer stops being the preferred entry
 #   nas-cutover-first-boot --finalize          once all is well: drop the rescue entry and the
-#                                              staged files, stop defaulting to the installer
+#                                              staged files
 #
-# Docker: `docker rm -f` the containers dropped with the migration, then
-# `docker compose up -d --no-recreate` in every managed stack (Traefik and nas-watchdog exited
-# during UGOS's last shutdown; --no-recreate because Compose 5 may compute a different config
-# hash than UGOS's Compose 2.26 and would RECREATE the container otherwise). Jona's own stacks
-# (firefly, agent-bridge) are listed and left alone.
-# Verified: pools mounted and stock, roots/libraries fixed, the smbpasswd import, every share
-# over SMB as jonaa (and personal_folder as ingo), no share refused by nas-smb-guard, docker on
-# the old data-root, every container that was up on UGOS up again and none unhealthy, the
-# tailscale container, `upsc ups0`, jonaa's user manager and units (none shadowed from
-# ~/.config/systemd/user), the backup/scrub timers, the ::155 address on lan0, and a test push.
+# Docker: `docker rm -f` the containers dropped with the migration, then `docker start` exactly
+# the containers that were Up in UGOS's pre-kexec picture and are not running now (expected:
+# Traefik and nas-watchdog, both `unless-stopped`). No compose: Compose 5 would create missing
+# services under the directory's project name, may recreate networks over a different config
+# hash, pulls missing images and prompts on a TTY. Jona's own stacks (firefly, agent-bridge) are
+# listed, never started here; dockerd may start them by their restart policy, as on UGOS.
+# Verified: pools mounted and stock, roots/libraries fixed, every staged smbpasswd account in
+# passdb, every share over SMB as jonaa (and personal_folder as ingo), no share refused by
+# nas-smb-guard, Paperless/consume's ACL and an SMB write and delete there, docker on the old
+# data-root, every container that was up on UGOS up again and none unhealthy, the tailscale
+# container, `upsc ups0`, jonaa's user manager and units (none shadowed from
+# ~/.config/systemd/user), the backup/scrub timers, the ::155 address on lan0, the ESP's free
+# space, and a test push. Until a run ends with PASS, every reboot boots the rescue installer
+# (LoaderEntryPreferred, set by the installer's 05); a PASS drops that preference.
 # Ends with "RESULT: PASS|FAIL"; the log is under /var/log/nas-cutover/.
 set -euo pipefail
 shopt -s nullglob
@@ -72,8 +77,9 @@ finish() {
 	echo "RESULT: $result  (log: $LOG)"
 	[[ $result == PASS ]]
 }
+loader_guid=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 efivar() { # <name>: value of a systemd-boot (LoaderEntry*) EFI variable, empty if unset
-	local f=/sys/firmware/efi/efivars/$1-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+	local f=/sys/firmware/efi/efivars/$1-$loader_guid
 	[[ -r $f ]] || return 0
 	# 4 bytes of attributes, then UTF-16LE; entry ids are ASCII, so dropping the NULs decodes it.
 	tail -c +5 "$f" | tr -d '\0'
@@ -83,18 +89,25 @@ efivar() { # <name>: value of a systemd-boot (LoaderEntry*) EFI variable, empty 
 rescue_vars() {
 	local v
 	for v in LoaderEntryPreferred LoaderEntryDefault; do
-		[[ $(efivar "$v") == "$NAS_RESCUE_ENTRY" ]] && printf '%s\n' "$v"
+		if [[ $(efivar "$v") == "$NAS_RESCUE_ENTRY" ]]; then printf '%s\n' "$v"; fi
 	done
-	return 0
+}
+drop_rescue_preference() {
+	local v f
+	while read -r v; do
+		f=/sys/firmware/efi/efivars/$v-$loader_guid
+		chattr -i "$f" 2>/dev/null || true
+		if rm -f -- "$f"; then
+			pass "$v no longer names the rescue installer: reboots boot NixOS (loader.conf's newest generation)"
+		else
+			fail "could not clear $v"
+		fi
+	done < <(rescue_vars)
 }
 
 if ((finalize)); then
 	info "finalize: the rescue entry and the staged files go, the installer is no longer preferred"
-	while read -r v; do
-		f=/sys/firmware/efi/efivars/$v-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
-		chattr -i "$f" 2>/dev/null || true
-		if rm -f -- "$f"; then pass "$v cleared"; else fail "could not clear $v"; fi
-	done < <(rescue_vars)
+	drop_rescue_preference
 	if [[ -e $NAS_ESP/loader/entries/$NAS_RESCUE_ENTRY || -d $NAS_ESP/EFI/nas-installer ]]; then
 		rm -f -- "$NAS_ESP/loader/entries/$NAS_RESCUE_ENTRY"
 		rm -rf -- "${NAS_ESP:?}/EFI/nas-installer"
@@ -105,8 +118,12 @@ if ((finalize)); then
 	rm -f -- /var/lib/nas-cutover/smbpasswd.imported
 	pass "staged smbpasswd copy removed (the hashes live in Samba's passdb)"
 	info "keep $NAS_RECORDS_DIR (records, state, the installer tree) and /volume1/nixos-migration (docker-meta tar) until the burn-in is over: the rollback needs them"
+	info "after the burn-in: drop security-watch's DRY_RUN=1 (user-services.nix)"
 	finish
 	exit
+fi
+if [[ -n $(rescue_vars) ]]; then
+	info "until this run passes, every reboot boots the rescue installer (LoaderEntryPreferred)"
 fi
 
 # ---- pools, roots, libraries ----------------------------------------------------------------
@@ -146,25 +163,31 @@ for p in "${NAS_ROOTS[@]}"; do
 done
 
 # ---- samba ------------------------------------------------------------------------------------
-r=$(systemctl show -p Result --value nas-cutover-smbpasswd.service)
-if [[ -e /var/lib/nas-cutover/smbpasswd.imported ]]; then
-	pass "UGOS smbpasswd imported at this boot or before ($r)"
+imported=/var/lib/nas-cutover/smbpasswd.imported
+if [[ -e $imported ]]; then
+	pass "UGOS smbpasswd imported ($(systemctl show -p Result --value nas-cutover-smbpasswd.service) at this boot, or before)"
+	while IFS=: read -r user _; do
+		[[ -n $user && $user != \#* ]] || continue
+		if pdbedit -L -u "$user" >/dev/null 2>&1; then pass "Samba account $user (from UGOS) is in passdb"; else fail "Samba account $user from UGOS's smbpasswd is not in passdb"; fi
+	done <"$imported"
 elif [[ -e /var/lib/nas-cutover/smbpasswd ]]; then
 	fail "the staged smbpasswd is still waiting for its import (journalctl -b -u nas-cutover-smbpasswd)"
 else
 	warn "no staged smbpasswd at all: SMB passwords must be set with smbpasswd -a"
 fi
-smb_auth() { # <user> <share>: list the share as <user>, authenticating with its NT hash
-	local user=$1 share=$2 hash auth rc=0
+smb_auth() { # <user> <share> [smbclient command]: run it as <user>, authenticating with its NT hash
+	local user=$1 share=$2 cmd=${3:-ls} hash auth rc=0
 	hash=$(pdbedit -L -w -u "$user" 2>/dev/null | cut -d: -f4)
 	[[ $hash =~ ^[0-9A-F]{32}$ ]] || return 2
 	auth=$(mktemp)
 	printf 'username = %s\npassword = %s\n' "$user" "$hash" >"$auth"
-	timeout 60 smbclient "//127.0.0.1/$share" --authentication-file="$auth" --pw-nt-hash -c ls >/dev/null 2>&1 || rc=$?
+	timeout 60 smbclient "//127.0.0.1/$share" --authentication-file="$auth" --pw-nt-hash -c "$cmd" >/dev/null 2>&1 || rc=$?
 	rm -f "$auth"
 	return "$rc"
 }
+smbd=0
 if systemctl is-active --quiet samba-smbd.service; then
+	smbd=1
 	pass "smbd is running"
 	since=$(date '+%F %T')
 	for share in "${NAS_SHARES[@]}"; do
@@ -178,11 +201,34 @@ if systemctl is-active --quiet samba-smbd.service; then
 		*) fail "smbclient //127.0.0.1/$share as $user failed (rc $rc)" ;;
 		esac
 	done
-	refused=$(journalctl -q -b -t nas-smb-guard --since "$since" --no-pager 2>/dev/null | grep -c refused || true)
+	guard=$(journalctl -q -b -t nas-smb-guard --since "$since" --no-pager 2>/dev/null || true)
+	refused=$(grep -c refused <<<"$guard" || true)
 	if ((refused == 0)); then pass "nas-smb-guard refused nothing"; else fail "nas-smb-guard refused $refused connections (journalctl -b -t nas-smb-guard)"; fi
 else
 	fail "smbd is not running (systemctl status samba-smbd)"
 fi
+# Paperless runs as root and chowns consume to 0:0 at every start: SMB writes through the ACL the
+# installer's 04 set (checked again after the containers below, when Paperless has started).
+check_consume() {
+	local acl rc=0
+	[[ -d $NAS_CONSUME_DIR ]] || {
+		warn "no $NAS_CONSUME_DIR"
+		return 0
+	}
+	acl=$(getfacl -p "$NAS_CONSUME_DIR" 2>/dev/null || true)
+	if grep -qx 'group:admin:rwx' <<<"$acl" && grep -qx 'default:group:admin:rwx' <<<"$acl" && ! grep -q '^mask::r-' <<<"$acl"; then
+		pass "$NAS_CONSUME_DIR: group admin rwx through the ACL, default too"
+	else
+		fail "$NAS_CONSUME_DIR ACL: $(tr '\n' ' ' <<<"$acl")"
+	fi
+	((smbd)) || return 0
+	# Empty, and deleted in the same session: nothing for Paperless's consumer to pick up. Paths, no
+	# `cd`: smbclient -c returns the last command's status only.
+	: >/tmp/nas-cutover-consume-test
+	smb_auth jonaa Paperless 'put /tmp/nas-cutover-consume-test consume/.nas-cutover-test.tmp; del consume/.nas-cutover-test.tmp' || rc=$?
+	rm -f /tmp/nas-cutover-consume-test
+	if ((rc == 0)); then pass "SMB as jonaa: wrote and deleted a file in Paperless/consume"; else fail "SMB as jonaa cannot write and delete in Paperless/consume (rc $rc)"; fi
+}
 
 # ---- docker -----------------------------------------------------------------------------------
 if systemctl is-active --quiet docker.service; then
@@ -196,53 +242,58 @@ if systemctl is-active --quiet docker.service; then
 			pass "dropped container $c: not there"
 		fi
 	done
-	for d in "${NAS_STACKS[@]}"; do
-		# Literal names, no glob: nullglob would not drop the missing ones.
-		files=()
-		for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
-			[[ -e $d/$f ]] && files+=("$d/$f")
-		done
-		if ((${#files[@]} == 0)); then
-			warn "stack $d: no compose file, skipped"
-			continue
-		fi
-		if (cd "$d" && docker compose up -d --no-recreate >/dev/null 2>&1); then
-			pass "stack $d: docker compose up -d --no-recreate"
-		else
-			fail "stack $d: docker compose up -d --no-recreate failed (run it by hand to see why)"
-		fi
+	manual=" "
+	for d in "${NAS_MANUAL_STACKS[@]}"; do
+		info "left to Jona (dockerd may start it by its restart policy, as on UGOS): $d"
+		while read -r c; do manual+="$c "; done < <(docker ps -a --filter "label=com.docker.compose.project.working_dir=$d" --format '{{.Names}}' 2>/dev/null || true)
 	done
-	for d in "${NAS_MANUAL_STACKS[@]}"; do info "left to Jona, not started: $d"; done
+	# UGOS's picture: the launcher wrote it next to itself; 05 moved the tree into the records dir.
+	before=$({ find "$NAS_RECORDS_DIR/installer" "$NAS_TREE_DIR" -maxdepth 1 -name 'pre-kexec-*-docker.txt' -printf '%f\t%p\n' 2>/dev/null || true; } | sort | tail -1 | cut -f2)
+	was_up=()
+	if [[ -n $before ]]; then
+		while IFS=$'\t' read -r cname status _; do
+			[[ $status == Up* ]] || continue
+			[[ " ${NAS_DROPPED[*]} " == *" $cname "* || $manual == *" $cname "* ]] && continue
+			was_up+=("$cname")
+		done < <(sed -n '/^## docker ps/,/^## /{/^## /d;p}' "$before")
+		info "up on UGOS before the kexec ($(basename "$before")): ${was_up[*]:-none}"
+		for c in "${was_up[@]}"; do
+			running=$(docker container inspect -f '{{.State.Running}}' "$c" 2>/dev/null || echo missing)
+			case $running in
+			true) ;;
+			false)
+				if out=$(docker start "$c" 2>&1); then pass "docker start $c (up on UGOS, not running here): $out"; else fail "docker start $c failed: $out"; fi
+				;;
+			*) fail "$c was up on UGOS and does not exist here" ;;
+			esac
+		done
+	else
+		warn "no pre-kexec docker picture in $NAS_RECORDS_DIR/installer or $NAS_TREE_DIR: started nothing, compared nothing"
+	fi
 
 	# Healthchecks need a while: wait until none is starting any more (or the time is up).
 	end=$(($(date +%s) + wait_min * 60))
-	while (($(date +%s) < end)) && docker ps --format '{{.Status}}' | grep -q 'health: starting'; do sleep 10; done
+	while (($(date +%s) < end)); do
+		statuses=$(docker ps --format '{{.Status}}' 2>/dev/null || true)
+		grep -q 'health: starting' <<<"$statuses" || break
+		sleep 10
+	done
 	ps=$(docker ps -a --format '{{.Names}}\t{{.Status}}' | sort)
 	unhealthy=$(awk -F'\t' '$2 ~ /\(unhealthy\)/ {print $1}' <<<"$ps" | tr '\n' ' ')
 	starting=$(awk -F'\t' '$2 ~ /health: starting/ {print $1}' <<<"$ps" | tr '\n' ' ')
 	info "containers: $(grep -c $'\tUp ' <<<"$ps" || true) up of $(grep -c . <<<"$ps" || true)"
 	if [[ -z ${unhealthy// /} ]]; then pass "no unhealthy container"; else fail "unhealthy: $unhealthy"; fi
 	[[ -z ${starting// /} ]] || warn "still starting after $wait_min min: $starting"
-	# The launcher wrote it next to itself; 05 moved the tree into the records directory.
-	before=$({ find "$NAS_RECORDS_DIR/installer" "$NAS_TREE_DIR" -maxdepth 1 -name 'pre-kexec-*-docker.txt' -printf '%f\t%p\n' 2>/dev/null || true; } | sort | tail -1 | cut -f2)
 	if [[ -n $before ]]; then
-		manual=" "
-		for d in "${NAS_MANUAL_STACKS[@]}"; do
-			while read -r c; do manual+="$c "; done < <(docker ps -a --filter "label=com.docker.compose.project.working_dir=$d" --format '{{.Names}}')
-		done
 		missing=()
-		while IFS=$'\t' read -r cname status _; do
-			[[ $status == Up* ]] || continue
-			[[ " ${NAS_DROPPED[*]} " == *" $cname "* || $manual == *" $cname "* ]] && continue
-			grep -q "^$cname"$'\tUp ' <<<"$ps" || missing+=("$cname")
-		done < <(sed -n '/^## docker ps/,/^## /{/^## /d;p}' "$before")
+		for c in "${was_up[@]}"; do
+			grep -q "^$c"$'\tUp ' <<<"$ps" || missing+=("$c")
+		done
 		if ((${#missing[@]} == 0)); then
 			pass "every container that was up on UGOS is up again ($(basename "$before"))"
 		else
 			fail "up on UGOS, not up now: ${missing[*]}"
 		fi
-	else
-		warn "no pre-kexec docker picture in $NAS_RECORDS_DIR/installer or $NAS_TREE_DIR, cannot compare with UGOS"
 	fi
 	if docker container inspect tailscale >/dev/null 2>&1; then
 		ts=$(docker exec tailscale tailscale status --json 2>/dev/null | jq -r '.BackendState // empty' || true)
@@ -253,6 +304,7 @@ if systemctl is-active --quiet docker.service; then
 else
 	fail "docker is not running (systemctl status docker)"
 fi
+check_consume
 
 # ---- UPS, user units, timers, network ----------------------------------------------------------
 ups=$(upsc ups0 ups.status 2>/dev/null || true)
@@ -281,29 +333,32 @@ for t in "${NAS_TIMERS[@]}"; do
 	if systemctl is-active --quiet "$t" && [[ -n $next ]]; then pass "$t scheduled: $next"; else fail "$t is not scheduled"; fi
 done
 
-if ip -6 -o addr show dev lan0 scope global | grep -F "$NAS_IPV6_SUFFIX/" >/dev/null; then
-	pass "lan0 has its $NAS_IPV6_SUFFIX address: $(ip -6 -o addr show dev lan0 scope global | awk '{print $4}' | tr '\n' ' ')"
+addrs=$(ip -6 -o addr show dev lan0 scope global 2>/dev/null || true)
+if grep -qF "$NAS_IPV6_SUFFIX/" <<<"$addrs"; then
+	pass "lan0 has its $NAS_IPV6_SUFFIX address: $(awk '{print $4}' <<<"$addrs" | tr '\n' ' ')"
 else
 	fail "no global IPv6 address ending in $NAS_IPV6_SUFFIX on lan0 (the Fritz!Box pinhole needs it)"
 fi
 
 # ---- boot -------------------------------------------------------------------------------------
-still=$(rescue_vars | tr '\n' ' ')
-if [[ -n ${still// /} ]]; then
-	warn "the rescue installer is still the boot entry in $still(nas-cutover-boot-default clears it after a healthy boot)"
-else
-	pass "boot entry: loader.conf's preferred NixOS generation (the rescue installer is not preferred)"
+if [[ -e $NAS_ESP/loader/entries/$NAS_RESCUE_ENTRY ]]; then
+	info "the rescue entry is still on the ESP: nas-cutover-first-boot --finalize removes it"
+	# Every NixOS generation needs room for its kernel and initrd next to the rescue's ~660 MiB.
+	free=$(($(stat -f -c '%a * %S' "$NAS_ESP") >> 20))
+	if ((free < 150)); then warn "the ESP has only $free MiB free: --finalize before the next nixos-rebuild"; else pass "ESP: $free MiB free"; fi
 fi
-[[ -e $NAS_ESP/loader/entries/$NAS_RESCUE_ENTRY ]] && info "the rescue entry is still on the ESP: nas-cutover-first-boot --finalize removes it"
 
 # ---- a push, last: it says the run got this far ----------------------------------------------
-since=$(date '+%F %T')
-"$NAS_NOTIFY" "NAS: first NixOS boot" "nas-cutover-first-boot ran at $since: ${#fails[@]} failures, ${#warns[@]} warnings" ||
-	warn "nas-notify exited with status $?"
-sleep 15
-if journalctl -q -b -t nas-notify --since "$since" --no-pager 2>/dev/null | grep -q 'not sent'; then
-	fail "the test push was not delivered (journalctl -t nas-notify)"
+if "$NAS_NOTIFY" "NAS: first NixOS boot" "nas-cutover-first-boot ran at $(date '+%F %T'): ${#fails[@]} failures, ${#warns[@]} warnings"; then
+	pass "test push sent: check the phone"
 else
-	pass "test push handed to Home Assistant (no delivery failure within 15 s): check the phone"
+	warn "nas-notify exited with status $?"
+fi
+
+# ---- only a run that passes ends the rescue preference ----------------------------------------
+if ((${#fails[@]} == 0)); then
+	drop_rescue_preference
+elif [[ -n $(rescue_vars) ]]; then
+	info "not passed: the rescue installer stays the preferred boot entry (every reboot boots it)"
 fi
 finish
