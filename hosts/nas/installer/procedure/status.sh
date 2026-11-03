@@ -24,6 +24,16 @@ systemctl list-timers --all --no-pager "$DR_NAME-*" | sed 's/^/   /'
 
 echo "== thermal guard ($(systemctl is-active "$DR_NAME-thermal-guard.service" || true))"
 [[ -r $DR_THERMAL_STATE ]] && sed 's/^/   /' "$DR_THERMAL_STATE"
+echo "== firmware setup on the next boot (BOOT_TO_FW_UI, armed from 03 until 05's rescue entry and for the rollback's dd)"
+osi() { # <OsIndications|OsIndicationsSupported>: its value, 0 if unset
+	local f=/sys/firmware/efi/efivars/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c
+	if [[ -r $f ]]; then printf '%d\n' "0x$(tail -c +5 "$f" | od -An -t x8 -N 8 | tr -d ' \n')"; else echo 0; fi
+}
+if (($(osi OsIndicationsSupported) & 1)); then
+	if (($(osi OsIndications) & 1)); then echo "   ARMED: the next reset or reboot stops in the firmware setup"; else echo "   not armed"; fi
+else
+	echo "   not offered by this firmware"
+fi
 echo "== watchdog"
 echo "   watchdog0: $(cat /sys/class/watchdog/watchdog0/identity 2>/dev/null || echo none)" \
 	"state=$(cat /sys/class/watchdog/watchdog0/state 2>/dev/null || echo -)" \
@@ -31,6 +41,8 @@ echo "   watchdog0: $(cat /sys/class/watchdog/watchdog0/identity 2>/dev/null || 
 	"systemd last ping: $(systemctl show -p WatchdogLastPingTimestamp --value)"
 
 echo "== steps"
+running=$(systemctl list-units --no-legend --plain 'installer-0[2-6]-*.service' 'installer-rollback-to-ugos.service' 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
+[[ -z ${running// /} ]] || echo "   RUNNING (detached; installer-wait <step>): $running"
 for s in "$run"/*.status; do printf '   %-26s %s\n' "$(basename "$s" .status)" "$(cat "$s")"; done
 if mountpoint -q /volume2 && [[ -d $DR_STATE_DIR ]]; then
 	echo "   on pool2 ($DR_STATE_DIR): $(find "$DR_STATE_DIR" -maxdepth 1 -type f -printf '%f ')"

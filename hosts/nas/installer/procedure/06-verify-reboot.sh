@@ -177,6 +177,9 @@ if ((efi)) && [[ -n $entry_id ]]; then
 else
 	warn "no EFI variables (DR_FORCE=1): no one-shot; the firmware's fallback path boots loader.conf's default"
 fi
+# A planned reboot never stops in the firmware setup (05 disarmed it already; --no-rescue did not).
+fw_ui_disarm "06: the planned reboot into NixOS"
+! fw_ui_armed || die "BOOT_TO_FW_UI is still armed: the reboot would stop in the firmware setup"
 mark 06-rebooting "into $entry_id"
 persist_logs
 # A copy on the new system disk too, for the first-boot helper and the journal of the cutover.

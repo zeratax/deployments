@@ -6,10 +6,14 @@
 # member partitions are put on the write allowlist; every other disk and partition stays
 # read-only, and the counters at the end prove where writes went. Before the assembly each
 # member's md metadata is recorded (raw bytes up to the data offset, --examine,
-# --examine-bitmap) for the log. Arrays must come up complete and idle: a RAID5 that starts
-# degraded stops the cutover here. If a pool has no UGACL bit any more, or the system disk
-# carries disko's partitions (a fresh boot after 03 or 05, the rescue installer), the image is
-# held from here on: a reboot would not boot UGOS on its pools.
+# --examine-bitmap) for the log, and each member disk's GPT is backed up (sgdisk --backup): from
+# here on the WHOLE member disks are writable (md needs the disk RW to write its partition), their
+# GPT and UGREEN-PRO p1 included, and the accounting only notices a stray write at a step's end.
+# Arrays must come up complete and idle: a RAID5 that starts degraded stops the cutover here.
+# Then every superblock copy of both LVs is recorded (incompat_flags, UGREEN's 8-byte tail). If
+# a pool has no UGACL bit any more, or the system disk carries disko's partitions (a fresh boot
+# after 03 or 05, the rescue installer), the image is held from here on: a reboot would not boot
+# UGOS on its pools.
 #
 # Usage: installer-02-assemble [--yes] [--for-rollback]
 #   --yes           do not ask (agents: only after Jona approved the window)
@@ -40,6 +44,21 @@ lvm_conf() { # <vg/lv>
 if [[ ! -e /sys/block/md1 || ! -e /sys/block/md2 ]]; then
 	confirm assemble "assemble md1 and md2 read-write (md writes its superblocks and bitmap)"
 fi
+
+# The member disks' partition tables, before any of them turns writable: from here on the whole
+# disk of each member accepts writes (its GPT and UGREEN-PRO p1 included), and only the write
+# accounting at the end of a step would notice one. `sgdisk --load-backup` puts a table back.
+for id in "${DR_MD1_MEMBERS[@]}" "${DR_MD2_MEMBERS[@]}"; do
+	disk=$(parent_of "$(basename "$(readlink -f "$(byid "$id")")")")
+	b=$DR_RUN/02-gpt-${id%-part*}.sgdisk
+	if [[ ! -s $b ]]; then
+		[[ $(blockdev --getro "/dev/$disk") == 1 ]] || die "/dev/$disk is writable before its GPT backup"
+		sgdisk --backup="$b" "/dev/$disk" >/dev/null || die "sgdisk --backup of /dev/$disk failed"
+	fi
+	sgdisk -p "/dev/$disk" >"${b%.sgdisk}.txt" 2>&1 || true
+	pass "GPT of /dev/$disk (${id%-part*}) backed up: ${b##*/}, sha256 $(sha256sum <"$b" | cut -c1-16)"
+done
+info "for surface: scp -F /dev/null 'root@${DR_ADDRESS%/*}:$DR_RUN/02-gpt-*' ~/nas-migration/ (03 also keeps them on pool2)"
 
 assemble() { # <n>
 	local n=$1 dev uuid level ndev members=() id st action
@@ -122,6 +141,20 @@ activate() { # <n>
 }
 activate 1
 activate 2
+
+# Every superblock copy of both pools: incompat_flags and UGREEN's 8-byte tail. 03 checks them
+# before it clears anything; the rollback compares them after `--ugacl 1` with the first record
+# of the cutover (03 keeps that one on pool2).
+rec=$DR_RUN/02-superblock-copies.txt
+for n in 1 2; do
+	while read -r off flags tail; do
+		printf 'pool%s %s %s %s\n' "$n" "$off" "$flags" "$tail"
+		[[ $flags != none ]] || fail "pool$n: no valid superblock copy at $off"
+	done < <(sb_copies "$(lv_dev "$n")")
+done >"$rec"
+info "superblock copies (pool, offset, incompat_flags, last 8 bytes), for surface:"
+sed 's/^/      /' "$rec" >&2
+
 # A fresh boot that carries on after 03, or the rescue installer: held from here on.
 hold_if_modified
 assert_no_writes

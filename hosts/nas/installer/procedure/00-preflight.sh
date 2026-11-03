@@ -3,9 +3,10 @@
 # 00 preflight: the image is in its safe resting state and has what the cutover needs, before
 # anything is assembled. Read-only physical disks (plus a write self-test on a scsi_debug RAM
 # disk), no md/dm devices, no LVM autoactivation, the expected disks, thermal guard and
-# watchdog live, the fans under it87's control (the thermal guard raises them when held), the
-# NAS's identity from UGOS (host keys in use by sshd, the sops recipient they derive, a test
-# decryption, smbpasswd), EFI variables (05 installs the boot entry), the closure if copied.
+# watchdog live, a writable it87 pwm channel (held, the thermal guard raises the fans instead of
+# rebooting; it87 is only loaded here on a pristine, unheld image), the NAS's identity from UGOS
+# (host keys in use by sshd, the sops recipient they derive, a test decryption, smbpasswd), EFI
+# variables (05 installs the boot entry), the closure if copied.
 # Re-runnable at any point: once a step has made devices writable, the guard knows them.
 # (pass/warn/fail always return 0, so `cond && pass || fail` is a safe if/else: SC2015 off.)
 # shellcheck source=lib-installer.sh
@@ -84,13 +85,18 @@ sys=$(readlink -f "$(byid "$DR_SYSTEM_DISK")")
 
 # --- thermal guard and watchdog; the fans ----------------------------------------------------
 check_thermal_watchdog
+holds=("$DR_HOLD_DIR"/*)
 if ! lsmod | grep '^it87 ' >/dev/null; then
-	if [[ $(modinfo -n it87 2>/dev/null) == */updates/it87.ko* ]]; then
+	# Loading it is the one risky act here (the dry run's box survived it): only on a pristine,
+	# unheld image, where a reset just means UGOS again.
+	if ((!pristine || ${#holds[@]} > 0)); then
+		info "it87 is not loaded, and this image is no longer pristine or is held: not loading it now"
+	elif [[ $(modinfo -n it87 2>/dev/null) == */updates/it87.ko* ]]; then
 		log ">>> loading it87 (frankcrawford, no options) NOW, as the dry run did. If the box resets, this is why. <<<"
 		kmsg "00: loading it87"
 		sync
-		modprobe it87 2>"$DR_RUN/00-it87.txt" && pass "it87 loaded: the thermal guard can raise the fans" ||
-			warn "modprobe it87 failed ($(tail -1 "$DR_RUN/00-it87.txt")): the thermal guard cannot raise the fans"
+		modprobe it87 2>"$DR_RUN/00-it87.txt" && pass "it87 loaded" ||
+			warn "modprobe it87 failed ($(tail -1 "$DR_RUN/00-it87.txt"))"
 	else
 		warn "it87 resolves to '$(modinfo -n it87 2>/dev/null)', not the frankcrawford build: not loaded"
 	fi
@@ -100,7 +106,10 @@ fans=()
 for h in $DR_FAN_HWMON_GLOB; do
 	for f in "$h"/fan[0-9]_input "$h"/pwm[0-9]; do fans+=("${f##*/}=$(cat "$f" 2>/dev/null)"); done
 done
-((${#fans[@]} > 0)) && pass "fans (read only): ${fans[*]}" || warn "no it87 fan readings"
+((${#fans[@]} > 0)) && info "fans: ${fans[*]}" || info "no it87 fan readings"
+# Held (from 03 on), the thermal guard cools by driving the fans instead of rebooting.
+pwm=$(fan_control) && pass "fan control: $pwm and ${pwm##*/}_enable are writable (the held image can raise the fans)" ||
+	fail "no writable it87 pwmN/pwmN_enable pair: once held, nothing could raise the fans (03 refuses without it)"
 
 # --- the NAS's identity, handed over by the launcher -------------------------------------------
 sec=$DR_SECRETS
@@ -145,6 +154,12 @@ fi
 if [[ -d /sys/firmware/efi/efivars ]] && efibootmgr -v >"$DR_RUN/00-efibootmgr.txt" 2>&1; then
 	pass "EFI variables are available: $(grep -E '^Boot(Current|Order)' "$DR_RUN/00-efibootmgr.txt" | tr '\n' ' ')"
 	sed 's/^/      /' "$DR_RUN/00-efibootmgr.txt" >&2
+	if fw_ui_supported; then
+		pass "the firmware offers BOOT_TO_FW_UI: 03 and the rollback's dd arm it against unplanned resets"
+	else
+		warn "the firmware offers no BOOT_TO_FW_UI: an unplanned reset between 03 and 05 would boot UGOS on cleared pools (RUNBOOK)"
+	fi
+	fw_ui_armed && warn "BOOT_TO_FW_UI is armed (an earlier step or rollback was cut short): the next reboot stops in the firmware setup"
 else
 	fail "no EFI variables after the kexec: 05 could not create the boot entry (the box would need someone at it to boot NixOS)"
 fi

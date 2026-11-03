@@ -87,6 +87,12 @@ USB p1 ─ btrfs "tier1-backup" (restic repo in ./restic)
 | pool2 (`/dev/mapper/ug_8EE69B_1764613608_pool2-volume1`) | `b5b06d4e-7faf-427e-a517-2646c340ce1a` | pool2 | `0x4000000000000361` |
 | USB | `a7b6f2a4-7b44-44f6-bcfd-96b1fe970c1d` | tier1-backup | `0x361` (stock) |
 
+Superblock copies (read with O_DIRECT, read-only, 2026-11-03): all three copies (64 KiB,
+64 MiB, 256 GiB) of both pool LVs end in `10 6f 9c ba 01 00 00 00`, UGREEN's `s_ugacl_magic`
+0xBA9C6F10 and `s_archive_version` 1 in the last 8 bytes of each 4 KiB copy. `ugreen-btrfstune
+--ugacl 0` zeroes them, `--ugacl 1` writes exactly these back (the installer checks every copy
+before and after; `dryrun/facts.nix` `ugaclTail`).
+
 UGOS mount options: pool1 `rw,relatime,ugacl,space_cache=v2,subvolid=5`; `/home`
 = pool1 `subvol=/@home`; pool2 adds `ssd,discard=async`. Quotas (qgroups) are on
 and "inconsistent" on pool2. LVs fill their VGs (0 free extents).

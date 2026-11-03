@@ -2,18 +2,22 @@
 # shellcheck source-path=SCRIPTDIR disable=SC2015
 # 03 clear the UGACL bit on the real pools, pool2 first (smaller blast radius), then pool1, as
 # the dry run rehearsed it on overlays: `ugreen-btrfstune --ugacl 0` (a transaction: <1 s on
-# pool2, ~2 min on pool1); afterwards the flags must be the old ones without bit 62 (0x361).
-# Each pool is mounted read-only right after its clear and checked (kernel log, subvolumes)
-# before the next one is touched. Then ~30 unchanged files are compared byte for byte with the
-# latest restic snapshot on the USB disk (mounted through a RAM snapshot): without the disk,
-# the key or enough unchanged files that is a FAIL (--restic-optional: a warning). Then the
-# pools are remounted read-write as the NAS mounts them (/volume1, /home = @home, /volume2), and
-# quotas are disabled (pool1's are on and inconsistent; `btrfs quota disable` took 49 ms in the
-# dry run). Never a rescan.
+# pool2, ~2 min on pool1). Before it, every superblock copy must read $DR_FLAGS_UGACL with
+# UGREEN's tail $DR_UGACL_TAIL, as measured on the real box; after it, every copy the old flags
+# without bit 62 (0x361) and a zeroed tail. Each pool is mounted read-only right after its clear
+# and checked (kernel log, subvolumes) before the next one is touched. Then ~30 unchanged files
+# are compared byte for byte with the latest restic snapshot on the USB disk (mounted through a
+# RAM snapshot): without the disk, the key or enough unchanged files that is a FAIL
+# (--restic-optional: a warning). Then the pools are remounted read-write as the NAS mounts them
+# (/volume1, /home = @home, /volume2), 02's records go to pool2, and quotas are disabled (pool1's
+# are on and inconsistent; `btrfs quota disable` took 49 ms in the dry run). Never a rescan.
 #
 # From the first btrfstune on, the image is HELD: the dead-man and the thermal guard no longer
-# reboot, because a reboot would boot UGOS on pools without the UGACL bit. The way back is
-# installer-rollback-to-ugos (`--ugacl 1` on both), tested in the VM.
+# reboot, because a reboot would boot UGOS on pools without the UGACL bit (so a writable it87
+# pwm channel is required first: held, the guard cools by driving the fans). And BOOT_TO_FW_UI is
+# armed: an unplanned reset (panic, watchdog, mains) stops in the firmware setup instead of
+# booting UGOS, until 05's rescue entry is in place. The way back is installer-rollback-to-ugos
+# (`--ugacl 1` on both), tested in the VM.
 #
 # Usage: installer-03-clear-flags [--yes] [--keep-quota] [--restic-optional]
 # (pass/warn/fail always return 0, so `cond && pass || fail` is a safe if/else: SC2015 off.)
@@ -48,6 +52,7 @@ clear_pool() { # <n> <mountpoint>
 	if has_ugacl "$dev"; then
 		before=$(flags_of "$dev")
 		hold_set pools-modified "step 03 cleared the UGACL bit; a reboot would boot UGOS on the cleared pools: installer-rollback-to-ugos is the way back"
+		fw_ui_armed || fw_ui_arm "03 to 05: UGOS would boot on cleared pools"
 		info "pool$n: ugreen-btrfstune --ugacl 0 $dev (pool1 takes ~2 min: one transaction)"
 		local start=$SECONDS
 		run ugreen-btrfstune --ugacl 0 "$dev" || die "ugreen-btrfstune --ugacl 0 on pool$n failed"
@@ -55,6 +60,9 @@ clear_pool() { # <n> <mountpoint>
 		after=$(flags_of "$dev")
 		((after == (before & ~UGACL_BIT))) && pass "pool$n incompat_flags $(hexflags "$after") (bit 62 cleared, nothing else changed)" ||
 			die "pool$n incompat_flags $(hexflags "$after") after btrfstune, expected $(hexflags "$((before & ~UGACL_BIT))")"
+		# Every copy, not just the primary: flags without bit 62, the tail as btrfstune leaves it.
+		sb_copies_are "$n" "$(hexflags "$after")" "$DR_STOCK_TAIL" "after --ugacl 0" ||
+			die "pool$n: a superblock copy is not what --ugacl 0 leaves (above): stop (rollback: installer-rollback-to-ugos)"
 	else
 		pass "pool$n incompat_flags $(sb_flags "$dev"): the UGACL bit is cleared already"
 	fi
@@ -79,6 +87,17 @@ clear_pool() { # <n> <mountpoint>
 }
 
 if has_ugacl "$(lv_dev 1)" || has_ugacl "$(lv_dev 2)"; then
+	# Held from the first btrfstune on, the thermal guard cools by driving the fans: it must be able to.
+	pwm=$(fan_control) && pass "fan control for the hold: $pwm" ||
+		die "no writable it87 pwmN/pwmN_enable pair: the held image could not raise the fans (00 loads it87 on a pristine image)"
+	# UGOS's superblocks, every copy, exactly as measured on the real box (README): anything else
+	# and `--ugacl 1` would not give back what was there.
+	for n in 2 1; do
+		if has_ugacl "$(lv_dev "$n")"; then
+			sb_copies_are "$n" "$DR_FLAGS_UGACL" "$DR_UGACL_TAIL" "as UGOS left it" ||
+				die "pool$n: a superblock copy is not as UGOS leaves it (above): not clearing anything"
+		fi
+	done
 	confirm clear "clear the UGACL bit on the real pools (installer-rollback-to-ugos sets it again)"
 fi
 clear_pool 2 /volume2
@@ -112,6 +131,18 @@ if [[ -e $DR_RUN/01-system-disk.sha256 ]]; then
 	else
 		cp -f "$DR_RUN/01-system-disk.sha256" "$DR_STATE_DIR/"
 	fi
+fi
+# 02's records of the untouched disks (md metadata, GPT backups, superblock copies): the first
+# ones stay, a later boot's 02 saw pools that were cleared already.
+if [[ -d $DR_STATE_DIR/02 ]]; then
+	info "02's first records are on pool2 already ($DR_STATE_DIR/02): kept"
+else
+	rm -rf "${DR_STATE_DIR:?}/02.tmp"
+	install -d -m 0700 "$DR_STATE_DIR/02.tmp"
+	cp -a "$DR_RUN"/02-member-* "$DR_RUN"/02-gpt-* "$DR_RUN/02-superblock-copies.txt" "$DR_RUN/02-assemble.log" "$DR_STATE_DIR/02.tmp/"
+	sync -f "$DR_STATE_DIR/02.tmp"
+	mv -T "$DR_STATE_DIR/02.tmp" "$DR_STATE_DIR/02"
+	pass "02's records (md metadata, GPT backups, superblock copies) kept on pool2: $DR_STATE_DIR/02"
 fi
 sync -f "$DR_STATE_DIR"
 

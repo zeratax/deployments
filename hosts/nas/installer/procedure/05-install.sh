@@ -92,15 +92,18 @@ fi
 stray=$(sed 's/^[[:space:]]*#.*//' "$DR_DISKO_SCRIPT" | grep -oE '/dev/[A-Za-z0-9/._:+-]+' | sort -u |
 	grep -vxE "/dev/null|/dev/zero|$(byid "$DR_SYSTEM_DISK")|/dev/disk/by-partlabel/disk-system-[A-Za-z0-9_-]+" || true)
 [[ -z $stray ]] && pass "the disko script mentions no other device" || die "the disko script mentions other devices: $stray"
+# Before anything, the script runs disko's disk-deactivate on that device: generic code that
+# walks the device's lsblk tree (umount, swapoff, wipefs, mdadm --stop, vgremove ...). Pinned to
+# the reviewed version: a new disko means a new review (it must only touch the given disk).
+deact=$(grep -oE '/nix/store/[a-z0-9]{32}-disk-deactivate/disk-deactivate' "$DR_DISKO_SCRIPT" | sort -u)
+[[ $(wc -l <<<"$deact") == 1 && -n $deact ]] || die "the disko script does not call exactly one disk-deactivate: '$deact'"
+got=$(cd "${deact%/*}" && sha256sum -- * | sort -k2 | awk '{print $2 "=" $1}' | tr '\n' ' ')
+[[ $got == "$DR_DISKO_DEACTIVATE " ]] && pass "disko's disk-deactivate is the reviewed one (${deact%/*})" ||
+	die "disko's disk-deactivate changed (${deact%/*}: $got); review it and update DR_DISKO_DEACTIVATE (installer/default.nix)"
 dev=$(readlink -f "$(byid "$DR_SYSTEM_DISK")")
 [[ -b $dev ]] || die "the system disk $DR_SYSTEM_DISK is not there"
 name=${dev##*/}
-model=$(sed 's/[[:space:]]*$//' "/sys/block/$name/device/model" 2>/dev/null || true)
-serial=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "/sys/block/$name/device/serial" 2>/dev/null || true)
-size=$(blockdev --getsize64 "$dev")
-[[ $model == "$DR_SYSTEM_DISK_MODEL" && $serial == "$DR_SYSTEM_DISK_SERIAL" && $size == "$DR_SYSTEM_DISK_BYTES" ]] &&
-	pass "$dev: model $model, serial $serial, $size bytes" ||
-	die "$dev is model '$model', serial '$serial', $size bytes; expected $DR_SYSTEM_DISK_MODEL / $DR_SYSTEM_DISK_SERIAL / $DR_SYSTEM_DISK_BYTES"
+check_system_disk "$dev"
 for p in "$dev" /dev/"$name"p*; do
 	[[ -b $p ]] || continue
 	h=(/sys/class/block/"${p##*/}"/holders/*)
@@ -109,7 +112,7 @@ for p in "$dev" /dev/"$name"p*; do
 	[[ $t == linux_raid_member || $t == LVM2_member ]] && die "$p is a $t"
 	if [[ $t == btrfs && " $DR_POOL1_FSUUID $DR_POOL2_FSUUID " == *" $(blkid -p -o value -s UUID "$p") "* ]]; then die "$p carries a pool"; fi
 	findmnt -S "$p" >/dev/null && [[ $(findmnt -n -o TARGET -S "$p") != /mnt* ]] && die "$p is mounted at $(findmnt -n -o TARGET -S "$p")"
-	swapon --noheadings --show=NAME | grep -qx "$p" && die "$p is in use as swap"
+	grep -qx -- "$p" <<<"$(swapon --noheadings --show=NAME)" && die "$p is in use as swap"
 done
 pass "nothing on $dev is in use (no holders, md, LVM, pool, mount or swap)"
 for id in "${DR_MD1_MEMBERS[@]}" "${DR_MD2_MEMBERS[@]}" "${DR_DISKS_OPTIONAL[@]}"; do
@@ -162,6 +165,19 @@ if ((check)); then
 fi
 ((${#DR_FAILS[@]} == 0)) || die "not wiping: fix the failures above"
 [[ $confirm_wipe == "$DR_SYSTEM_DISK" ]] || die "--confirm-wipe must be $DR_SYSTEM_DISK"
+
+# A re-run: what an earlier 05 mounted or swapped on comes off first. Nothing on the disk may be
+# in use under the discard.
+while read -r sw; do
+	[[ $sw == /mnt/* ]] || continue
+	run swapoff "$sw" || die "cannot swapoff $sw"
+done < <(swapon --noheadings --show=NAME)
+if mountpoint -q /mnt; then run umount -R /mnt || die "cannot unmount /mnt (fuser -vm /mnt)"; fi
+for p in "$dev" /dev/"$name"p*; do
+	[[ -b $p ]] || continue
+	if grep -qx -- "$p" <<<"$(swapon --noheadings --show=NAME)"; then die "$p is in use as swap"; fi
+	if findmnt -S "$p" >/dev/null; then die "$p is still mounted at $(findmnt -n -o TARGET -S "$p")"; fi
+done
 
 # ---- point of no return for UGOS ---------------------------------------------------------------
 assert_pools_rw
@@ -237,6 +253,8 @@ if [[ -n $tree ]]; then
 	if [[ -d /sys/firmware/efi/efivars ]]; then
 		loader_var_set LoaderEntryPreferred "$DR_RESCUE_ENTRY" && pass "preferred boot entry: the rescue installer ($DR_RESCUE_ENTRY); a reset from here on boots it" ||
 			die "could not make $DR_RESCUE_ENTRY the preferred boot entry (LoaderEntryPreferred is '$(loader_var LoaderEntryPreferred)')"
+		# An unplanned reset now lands in the rescue installer, so no more stopping in the setup.
+		fw_ui_disarm "05: the rescue installer is the preferred boot entry"
 	else
 		warn "no EFI variables (DR_FORCE=1): the rescue entry is there, but not preferred"
 	fi

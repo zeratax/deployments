@@ -253,6 +253,8 @@ let
       e2fsprogs
       restic
       attr
+      acl
+      gnused
       coreutils
       findutils
       gnugrep
@@ -423,10 +425,13 @@ let
       echo changed >>/volume1/Media/Photos/library/admin/2026/10/IMG_1.jpg
       echo changed >>/volume1/@home/jonaa/notes/note-1.txt
 
-      # Owner, mode and type of every entry on both pools: the rollbacks must bring this back.
+      # Owner, mode and type of every entry on both pools, and every entry with a POSIX ACL: the
+      # rollbacks must bring this back.
       cd /
-      { (cd /volume1 && find . -printf '1 %U:%G %m %y %P\n'); (cd /volume2 && find . -printf '2 %U:%G %m %y %P\n'); } |
-        LC_ALL=C sort >&3
+      {
+        (cd /volume1 && find . -printf '1 %U:%G %m %y %P\n' && getfacl -R -s -p . | sed -n 's/^# file: /1 acl - - /p')
+        (cd /volume2 && find . -printf '2 %U:%G %m %y %P\n' && getfacl -R -s -p . | sed -n 's/^# file: /2 acl - - /p')
+      } | LC_ALL=C sort >&3
       umount /mnt/usb /volume1 /volume2
       for p in ${lv facts.pool1} ${lv facts.pool2}; do
         ugreen-btrfstune --ugacl 1 "$p"
@@ -450,6 +455,8 @@ let
       coreutils
       findutils
       systemd
+      acl
+      gnused
     ];
     text = ''
       exec 3>&1 1>&2
@@ -466,8 +473,10 @@ let
         mkdir -p "/mnt/replica$n"
         mount -o ro,rescue=nologreplay "/dev/mapper/replica-ov$n" "/mnt/replica$n"
       done
-      { (cd /mnt/replica1 && find . -printf '1 %U:%G %m %y %P\n'); (cd /mnt/replica2 && find . -printf '2 %U:%G %m %y %P\n'); } |
-        LC_ALL=C sort >&3
+      {
+        (cd /mnt/replica1 && find . -printf '1 %U:%G %m %y %P\n' && getfacl -R -s -p . | sed -n 's/^# file: /1 acl - - /p')
+        (cd /mnt/replica2 && find . -printf '2 %U:%G %m %y %P\n' && getfacl -R -s -p . | sed -n 's/^# file: /2 acl - - /p')
+      } | LC_ALL=C sort >&3
       for n in 1 2; do
         umount "/mnt/replica$n"
         dmsetup remove "replica-ov$n"
@@ -820,9 +829,16 @@ pkgs.testers.runNixOSTest {
       with subtest("cycle 1: 01 image pulled by surface and verified there; 02 assembles read-write, only md members written"):
           raw1 = image_on_surface()
           nas.fail("installer-02-assemble </dev/null")
-          ok("installer-02-assemble --yes")
+          ok("installer-run 02 --yes")  # detached, its log followed
           txt = nas.succeed("cat /run/installer/02-assemble.log")
           assert "writes reached only allowlisted devices" in txt, txt
+          # Before anything was writable: every member disk's GPT backed up, every superblock copy
+          # recorded (the replica's LVs are too small for the copy at 256 GiB).
+          assert nas.succeed("ls /run/installer/02-gpt-*.sgdisk | wc -l").strip() == "5"
+          sb = nas.succeed("cat /run/installer/02-superblock-copies.txt").splitlines()
+          assert sorted(l.split()[0] + " " + l.split()[1] for l in sb) == ["pool1 65536", "pool1 67108864", "pool2 65536", "pool2 67108864"], sb
+          assert all(l.split(" ", 3)[2:] == ["${facts.incompatUgacl}", "${facts.ugaclTail}"] for l in sb), sb
+          nas.succeed("installer-wait 02 10")  # done: PASS at once
           # Only the five member partitions (and with them their disks) are writable.
           allow = nas.succeed("awk '{print $1, $4}' /run/installer/rw-allow")
           assert sorted(allow.split()) == sorted(sum([["part", m] for m in ${builtins.toJSON facts.md1.members} + ${builtins.toJSON facts.md2.members}], [])), allow
@@ -839,6 +855,10 @@ pkgs.testers.runNixOSTest {
           for lvdev in [LV1, LV2]:
               nas.succeed(f"btrfs inspect-internal dump-super {lvdev} | grep -q '^incompat_flags.*0x361$'")
           txt = nas.succeed("cat /run/installer/03-clear-flags.log")
+          assert "superblock copies read ${facts.incompatUgacl}, '${facts.ugaclTail}' (as UGOS left it)" in txt, txt
+          assert "superblock copies read 0x361, '${facts.stockTail}' (after --ugacl 0)" in txt, txt
+          # An unplanned reset from here on stops in the firmware setup.
+          nas.succeed("installer-status | grep 'ARMED: the next reset' >&2")  # all of it: grep -q would close the pipe early
           assert txt.index("pool2 incompat_flags 0x361") < txt.index("pool1: ugreen-btrfstune"), "pool1 was cleared before pool2 was checked"
           assert "sampled files match the restic snapshot byte for byte" in txt, txt
           assert "pool1: quotas off" in txt and "pool2: quotas off" in txt, txt
@@ -855,8 +875,10 @@ pkgs.testers.runNixOSTest {
           nas.succeed("systemctl is-active multi-user.target")
 
       with subtest("cycle 1: 04 with the NAS config's lists: roots, libraries, ownership, modes, guards"):
-          ok("installer-04-prepare-pools")
+          ok("installer-run 04")
           txt = nas.succeed("cat /run/installer/04-prepare-pools.log")
+          nas.succeed("getfacl -p /volume1/Paperless/consume | grep -qx group:admin:rwx")
+          nas.succeed("getfacl -p /volume1/Paperless/consume | grep -qx default:group:admin:rwx")
           for share in ["Archive", "Games", "Media", "Paperless", "Projects", "Resources", "Unsorted", "personal_folder"]:
               assert f"nas-smb-guard accepts {share}" in txt, share
           assert "refuses" not in txt, txt
@@ -880,8 +902,10 @@ pkgs.testers.runNixOSTest {
           nas.fail("installer-05-install --system /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-other --check >&2")
           nas.succeed("installer-05-install --check >&2 || true")  # the closure is not there yet: a FAIL, no write
           nas.succeed("! grep -q '^disk ' /run/installer/rw-allow")
-          ok("installer-rollback-to-ugos --confirm rollback")
+          ok("installer-run rollback --confirm rollback")
           nas.succeed("test ! -e /run/installer/hold.d/pools-modified")
+          nas.succeed("installer-status | grep '   not armed' >&2")
+          assert "every superblock copy is as before the cutover" in nas.succeed("cat /run/installer/rollback-to-ugos.log")
           for lvdev in [LV1, LV2]:
               nas.fail(f"test -e {lvdev}")
           nas.execute("systemctl reboot >&2 &", check_return=False)
@@ -920,6 +944,8 @@ pkgs.testers.runNixOSTest {
           nas.succeed("findmnt -n -o FSTYPE /mnt | grep -qx btrfs && test -s /mnt/etc/ssh/ssh_host_ed25519_key")
           nas.succeed("efibootmgr | grep -q 'Linux Boot Manager'")
           nas.succeed("test -s /mnt/boot/loader/entries/nas-installer-rescue.conf && test -s /mnt/boot/EFI/nas-installer/initrd")
+          # The rescue entry is preferred: no more stopping in the firmware setup.
+          nas.succeed("installer-status | grep '   not armed' >&2")
           # The tree is root's now, out of /volume2/tmp.
           nas.succeed("test -s /volume2/nixos-migration/installer/initrd && test ! -e /volume2/tmp/nixos-migration/installer")
           # 01 never images a disk 05 has started on (that would replace the way back).
@@ -934,6 +960,9 @@ pkgs.testers.runNixOSTest {
           )
           txt = nas.succeed("cat /run/installer/rollback-to-ugos.log")
           assert txt.index("the UGACL bit is back") < txt.index("writing the image to"), "the system disk was restored before the pools had their bit"
+          assert txt.index("BOOT_TO_FW_UI armed") < txt.index("writing the image to"), "the dd ran without BOOT_TO_FW_UI"
+          assert "every superblock copy is as before the cutover" in txt, txt
+          nas.succeed("installer-status | grep '   not armed' >&2")
           assert "moved /volume2/nixos-migration/installer back to /volume2/tmp/nixos-migration/installer" in txt, txt
           nas.succeed("test ! -e /run/installer/hold.d/pools-modified")
           nas.succeed("! efibootmgr | grep -q 'Linux Boot Manager'")
@@ -965,7 +994,8 @@ pkgs.testers.runNixOSTest {
           copy_tree()  # over the copy cycle 2's rollback moved back
           surface.succeed("NIX_SSHOPTS='-o BatchMode=yes -o StrictHostKeyChecking=yes' nix copy --no-check-sigs --to ssh-ng://root@192.168.178.161 " + TARGET)
           ok("installer-05-install --image-verified " + raw3 + " --confirm-wipe " + SYS_ID)
-          nas.succeed("installer-06-verify-reboot --no-reboot >&2")
+          nas.succeed("installer-run 06 --no-reboot >&2")
+          nas.succeed("installer-status | grep '   not armed' >&2")
           txt = nas.succeed("cat /run/installer/06-verify-reboot.log")
           for want in ["one NixOS boot entry", "its init is the installed system", "fstab: / = /dev/disk/by-partlabel/disk-system-root",
                        "fstab: /volume1 = pool1 by UUID", "fstab: /volume2 = pool2 by UUID", "decrypts the NAS's secrets",

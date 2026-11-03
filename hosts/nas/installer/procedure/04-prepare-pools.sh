@@ -2,8 +2,7 @@
 # shellcheck source-path=SCRIPTDIR disable=SC2015
 # 04 prepare the pools for the first NixOS boot, with the NAS config's own logic and lists:
 #  1. record the owner and mode of every path the NAS's tmpfiles rules set (storage.nix
-#     50-nas-roots: share roots, Media libraries, homes; and Paperless/consume): the rollback
-#     puts them back;
+#     50-nas-roots: share roots, Media libraries, homes): the rollback puts them back;
 #  2. move aside what would bite at the first boot: ~/.config/systemd/user (it would shadow the
 #     NixOS user units) and ~/.local/share/systemd/timers (Persistent= timers would catch up at
 #     once; without stamps they just wait for their next elapse). Renamed, not deleted, and
@@ -11,7 +10,10 @@
 #  3. a tar of docker's metadata (image, network, containers, volumes/metadata.db; docker is not
 #     running here, so it is consistent), on pool1: the rollback restores it once NixOS's
 #     docker 29 has touched the data-root (CUTOVER-NOTES-services.md);
-#  4. those tmpfiles rules, as nas-roots-* would apply them;
+#  4. those tmpfiles rules, as nas-roots-* would apply them; and on Paperless/consume the POSIX ACL
+#     g:admin:rwx (access and default), its getfacl record first: Paperless runs as root
+#     (USERMAP_UID=0) and chowns consume to 0:0 at every start, so SMB (forced to jonaa:admin)
+#     writes there through the ACL, which survives the chown;
 #  5. the target's nas-normalize-ownership script with its list (cutover.nix, OWNERSHIP.md):
 #     root:root -> owner, each tree's before-list durable in $DR_RECORDS_DIR first;
 #  6. `chmod u+rwX` below DR_MODE_TREES only (~/projects: mode-000 node_modules and of-dl dirs,
@@ -48,7 +50,7 @@ while read -r type path mode user group _; do
 	[[ $type == z ]] || continue
 	roots+=("$path")
 	want[$path]="${mode#0} $user:$group"
-done < <(cat "$DR_ROOTS_RULES" "$DR_CONSUME_RULES")
+done <"$DR_ROOTS_RULES"
 ((${#roots[@]} > 0)) || die "no z rules in $DR_ROOTS_RULES"
 
 # ---- 1. owners and modes before -----------------------------------------------------------------
@@ -107,14 +109,26 @@ else
 	warn "no docker data-root at $DR_DOCKER_DATA_ROOT"
 fi
 
-# ---- 4. share roots, homes, libraries, consume: the NAS's tmpfiles rules ----------------------------
-# As nas-roots-volume1 runs them: consume first, while Paperless is still root's (tmpfiles
-# refuses the step from a jonaa-owned directory into a root-owned one), then per mount point.
-run systemd-tmpfiles --create "$DR_CONSUME_RULES" || info "consume rules: not yet (Paperless is jonaa's only after the normalization)"
+# ---- 4. share roots, homes, libraries: the NAS's tmpfiles rules; consume's ACL ----------------------
+# As nas-roots-* run them, per mount point.
 for mp in /volume1 /volume2 /home; do
 	run systemd-tmpfiles --create --prefix="$mp" "$DR_ROOTS_RULES" && pass "tmpfiles rules applied below $mp" ||
 		fail "systemd-tmpfiles --prefix=$mp failed"
 done
+consume=$DR_CONSUME_DIR
+acl=$DR_RECORDS_DIR/consume-acl-before.txt
+if [[ -d $consume ]]; then
+	if [[ ! -e $acl ]]; then
+		getfacl --absolute-names "$consume" >"$acl.tmp" || die "getfacl $consume failed"
+		sync "$acl.tmp"
+		mv "$acl.tmp" "$acl"
+		sync -f "$DR_RECORDS_DIR"
+	fi
+	run setfacl -m g:admin:rwx -d -m g:admin:rwx "$consume" && pass "$consume: ACL g:admin:rwx (and default), record $acl" ||
+		fail "setfacl on $consume failed"
+else
+	warn "no $consume"
+fi
 
 # ---- 5. ownership: storage.nix's nas-normalize-ownership, with the NAS config's list --------------
 if [[ -z $DR_NORMALIZE_SCRIPT ]]; then
@@ -164,8 +178,12 @@ for tree in "${DR_MODE_TREES[@]}"; do
 done
 # Which records the rollback must find: it fails if one of them is gone.
 manifest=$DR_STATE_DIR/04-records.txt
-find "$DR_RECORDS_DIR" -maxdepth 1 \( -name 'ownership-before-*.paths0' -o -name 'modes-before-*.modes0' \) -printf '%f\n' |
-	sort >"$manifest.tmp"
+{
+	find "$DR_RECORDS_DIR" -maxdepth 1 \( -name 'ownership-before-*.paths0' -o -name 'modes-before-*.modes0' -o -name consume-acl-before.txt \) -printf '%f\n'
+	for f in 04-roots-before.txt 04-moved.txt; do
+		if [[ -e $DR_STATE_DIR/$f ]]; then printf '%s/%s\n' "${DR_STATE_DIR#"$DR_RECORDS_DIR"/}" "$f"; fi
+	done
+} | sort >"$manifest.tmp"
 sync "$manifest.tmp"
 mv "$manifest.tmp" "$manifest"
 sync -f "$DR_STATE_DIR"
@@ -208,6 +226,14 @@ for p in "$home/projects" "$home/documents" "$home/.config/systemd"; do
 	[[ -e $p ]] || continue
 	as_user "$DR_JONAA" find "$p" -maxdepth 2 >/dev/null 2>&1 && pass "jonaa can walk $p" || fail "jonaa cannot walk $p"
 done
+if [[ -d $consume ]]; then
+	facl=$(getfacl -p "$consume" 2>/dev/null)
+	grep -qx 'group:admin:rwx' <<<"$facl" && grep -qx 'default:group:admin:rwx' <<<"$facl" && ! grep -q '^mask::r-' <<<"$facl" &&
+		pass "$consume: group admin rwx through the ACL, default too" || fail "$consume ACL: $(tr '\n' ' ' <<<"$facl")"
+	t=$consume/.nas-cutover-acl-test.$$
+	as_user "$DR_JONAA" touch "$t" 2>/dev/null && as_user "$DR_JONAA" rm "$t" && pass "jonaa:admin can create and delete in $consume" ||
+		fail "jonaa:admin cannot create and delete in $consume"
+fi
 
 ((${#DR_FAILS[@]} == 0)) && mark 04-done
 persist_logs

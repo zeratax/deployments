@@ -191,12 +191,136 @@ has_ugacl() { # <device>
 }
 hexflags() { printf '0x%x' "$1"; }
 
+# Every superblock copy: btrfs keeps one at 64 KiB, 64 MiB and 256 GiB (where the device reaches
+# that far). UGREEN's btrfstune also owns the last 8 bytes of each 4 KiB copy (s_ugacl_magic
+# 0xBA9C6F10, s_archive_version 1): --ugacl 0 zeroes them, --ugacl 1 writes the constants back.
+# The real pools' values (README) are $DR_UGACL_TAIL with $DR_FLAGS_UGACL in all three copies.
+SB_OFFSETS=(65536 67108864 274877906944)
+sb_copy() { # <dev> <offset>: "<incompat_flags> <last 8 bytes, hex>" of that copy; fails if it is none
+	local blk=$DR_RUN/sb-copy.bin
+	dd if="$1" of="$blk" bs=4096 skip=$(($2 / 4096)) count=1 iflag=direct status=none 2>/dev/null || return 1
+	[[ $(head -c 72 "$blk" | tail -c 8) == _BHRfS_M ]] || return 1
+	printf '0x%x %s\n' "0x$(od -An -t x8 -j 188 -N 8 "$blk" | tr -d ' \n')" "$(tail -c 8 "$blk" | od -An -t x1 | xargs)"
+}
+sb_copies() { # <dev>: "<offset> <incompat_flags> <tail>" per copy the device is large enough for
+	local off size c
+	size=$(blockdev --getsize64 "$1")
+	for off in "${SB_OFFSETS[@]}"; do
+		((off + 4096 <= size)) || continue
+		c=$(sb_copy "$1" "$off") || c="none -"
+		printf '%s %s\n' "$off" "$c"
+	done
+}
+# Every copy of pool <n> reads <flags> and <tail>; FAILs (and returns 1) on any other copy.
+sb_copies_are() { # <n> <flags> <tail> <what>
+	local n=$1 want_flags=$2 want_tail=$3 what=$4 off flags tail wrong=0 count=0
+	while read -r off flags tail; do
+		count=$((count + 1))
+		if [[ $flags == "$want_flags" && $tail == "$want_tail" ]]; then
+			continue
+		fi
+		fail "pool$n superblock copy at $off: incompat_flags $flags, last 8 bytes '$tail'; expected $want_flags, '$want_tail' ($what)"
+		wrong=1
+	done < <(sb_copies "$(lv_dev "$n")")
+	((count > 0)) || {
+		fail "pool$n: no superblock copy readable"
+		return 1
+	}
+	((wrong == 0)) && pass "pool$n: all $count superblock copies read $want_flags, '$want_tail' ($what)"
+	((wrong == 0))
+}
+
+# The hold leaves cooling to the thermal guard, which then drives the fans itself: it needs it87
+# loaded with at least one writable pwmN/pwmN_enable pair.
+fan_control() { # prints the first writable pwmN it finds
+	local h n
+	# shellcheck disable=SC2086 # the glob is meant to expand
+	for h in $DR_FAN_HWMON_GLOB; do
+		for n in 1 2 3 4 5 6; do
+			if [[ -w $h/pwm$n && -w $h/pwm${n}_enable ]]; then
+				printf '%s/pwm%s\n' "$h" "$n"
+				return 0
+			fi
+		done
+	done
+	return 1
+}
+
+# EFI_OS_INDICATIONS_BOOT_TO_FW_UI: armed while an unplanned reset would boot something that must
+# not run unattended (UGOS on cleared pools from 03 until 05's rescue entry; a half-written disk
+# during the rollback's dd). The firmware then stops in its setup screen; it clears the bit itself
+# when it acts on it. Every planned reboot path disarms it first.
+EFI_GLOBAL_GUID=8be4df61-93ca-11d2-aa0d-00e098032b8c
+os_ind_file() { printf '/sys/firmware/efi/efivars/%s-%s\n' "$1" "$EFI_GLOBAL_GUID"; }
+efi_u64() { # <efivarfs file>: its 8-byte value as a number, 0 if there is none
+	[[ -r $1 ]] || {
+		echo 0
+		return 0
+	}
+	printf '%d\n' "0x$(tail -c +5 "$1" | od -An -t x8 -N 8 | tr -d ' \n')"
+}
+fw_ui_supported() { (($(efi_u64 "$(os_ind_file OsIndicationsSupported)") & 1)); }
+fw_ui_armed() { (($(efi_u64 "$(os_ind_file OsIndications)") & 1)); }
+os_indications_set() { # <value>: NON_VOLATILE|BOOTSERVICE_ACCESS|RUNTIME_ACCESS, the u64, one write
+	local f v=$1 buf=$DR_RUN/efivar-OsIndications i
+	f=$(os_ind_file OsIndications)
+	if [[ -e $f ]]; then
+		chattr -i "$f" 2>/dev/null || true
+		rm -f "$f"
+	fi
+	((v != 0)) || return 0
+	{
+		printf '\x07\x00\x00\x00'
+		for ((i = 0; i < 8; i++)); do
+			# shellcheck disable=SC2059 # the escape is built on purpose
+			printf "\\x$(printf %02x $(((v >> (8 * i)) & 255)))"
+		done
+	} >"$buf"
+	cat "$buf" >"$f"
+}
+fw_ui_arm() { # <window>
+	local cur
+	if [[ ! -d /sys/firmware/efi/efivars ]] || ! fw_ui_supported; then
+		warn "this firmware offers no BOOT_TO_FW_UI: an unplanned reset now boots on ($1); RUNBOOK, \"Someone at the box\""
+		return 0
+	fi
+	cur=$(efi_u64 "$(os_ind_file OsIndications)")
+	if os_indications_set $((cur | 1)) && fw_ui_armed; then
+		pass "BOOT_TO_FW_UI armed: an unplanned reset stops in the firmware setup ($1)"
+	else
+		fail "could not set BOOT_TO_FW_UI in OsIndications ($1)"
+	fi
+}
+fw_ui_disarm() { # <why>
+	local cur
+	[[ -d /sys/firmware/efi/efivars ]] && fw_ui_armed || return 0
+	cur=$(efi_u64 "$(os_ind_file OsIndications)")
+	if os_indications_set $((cur & ~1)) && ! fw_ui_armed; then
+		pass "BOOT_TO_FW_UI cleared: the next boot is a normal one ($1)"
+	else
+		fail "could not clear BOOT_TO_FW_UI in OsIndications: the next boot would stop in the firmware setup"
+	fi
+}
+
+# The system NVMe by the facts, before anything writes to it (05, the rollback's dd).
+check_system_disk() { # <device>
+	local dev=$1 name model serial size
+	name=${dev##*/}
+	model=$(sed 's/[[:space:]]*$//' "/sys/block/$name/device/model" 2>/dev/null || true)
+	serial=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "/sys/block/$name/device/serial" 2>/dev/null || true)
+	size=$(blockdev --getsize64 "$dev")
+	[[ $model == "$DR_SYSTEM_DISK_MODEL" && $serial == "$DR_SYSTEM_DISK_SERIAL" && $size == "$DR_SYSTEM_DISK_BYTES" ]] ||
+		die "$dev is model '$model', serial '$serial', $size bytes; expected $DR_SYSTEM_DISK_MODEL / $DR_SYSTEM_DISK_SERIAL / $DR_SYSTEM_DISK_BYTES"
+	pass "$dev: model $model, serial $serial, $size bytes"
+}
+
 # 05 got as far as disko on the system disk: its partitions carry disko's labels. (UGOS's do
 # not; 01 and the rollback go by this when no marker can be read.)
 system_disk_touched() {
 	local dev
 	dev=$(readlink -f "$(byid "$DR_SYSTEM_DISK")") && [[ -b $dev ]] || return 1
-	lsblk -rno PARTLABEL "$dev" 2>/dev/null | grep -q '^disk-system-'
+	# No pipe: under pipefail an early-exiting grep -q could make lsblk fail and hide a match.
+	grep -q '^disk-system-' <<<"$(lsblk -rno PARTLABEL "$dev" 2>/dev/null)"
 }
 # lib-image.sh asks before 01 images the disk: only UGOS's disk, never one 05 started on (its
 # image would replace the way back with a useless one).
@@ -365,6 +489,8 @@ assert_pools_rw() {
 		[[ $(findmnt -n -o UUID "$mp") == "$(sb_field "$(lv_dev "$n")" fsid)" ]] || die "$mp is not pool$n"
 		[[ $(findmnt -n -o OPTIONS "$mp") == rw,* ]] || die "$mp is not mounted read-write"
 	done
+	[[ $(findmnt -n -o FSROOT /home) == /@home ]] || die "/home is pool1's $(findmnt -n -o FSROOT /home), not /@home"
+	[[ $(findmnt -n -o FSROOT /volume1) == / && $(findmnt -n -o FSROOT /volume2) == / ]] || die "/volume1 or /volume2 is not its pool's top level"
 }
 
 # The target system's facts, from the store paths in facts.env.

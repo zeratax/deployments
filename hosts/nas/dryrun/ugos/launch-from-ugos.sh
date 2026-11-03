@@ -102,7 +102,9 @@ for u in restic-backup.service restic-offsite.service; do
 	active | activating | deactivating | reloading) die "$u is running: let it finish" ;;
 	esac
 done
-if pgrep -x restic >/dev/null; then die "a restic process is running: $(pgrep -ax restic | head -3)"; fi
+# Any restic process, the timers' or a transient unit's (restic-seed-*, restic-offsite-direct):
+# nix's restic runs as .restic-wrapped.
+if pgrep -x 'restic|\.restic-wrapped' >/dev/null; then die "a restic process is running: $(pgrep -ax 'restic|\.restic-wrapped' | head -3)"; fi
 
 echo "== checking the arrays: complete, in sync, idle"
 command -v mdadm >/dev/null || die "mdadm not found: cannot check the arrays"

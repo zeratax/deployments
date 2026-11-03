@@ -111,6 +111,11 @@ rec {
 
   incompatUgacl = "0x4000000000000361";
   incompatStock = "0x361";
+  # The last 8 bytes of every 4 KiB superblock copy (64 KiB, 64 MiB, 256 GiB) of both pool LVs,
+  # read with O_DIRECT on 2026-11-03: s_ugacl_magic 0xBA9C6F10 and s_archive_version 1, which
+  # `ugreen-btrfstune --ugacl 1` writes and `--ugacl 0` zeroes.
+  ugaclTail = "10 6f 9c ba 01 00 00 00";
+  stockTail = "00 00 00 00 00 00 00 00";
 
   usbLabel = "tier1-backup";
   # restic set from backup.sh, restricted to trees whose files never change after creation,

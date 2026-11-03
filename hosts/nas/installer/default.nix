@@ -156,14 +156,16 @@ let
       ''
         runHook preInstall
         lx=$out/libexec/nas-installer
-        install -Dm644 -t $lx p/lib.sh p/lib-image.sh p/lib-installer.sh
-        install -Dm755 -t $lx p/[0-9][0-9]-*.sh p/status.sh p/rollback-to-ugos.sh
+        install -Dm644 -t $lx p/lib.sh p/lib-image.sh p/lib-installer.sh p/step-name.sh
+        install -Dm755 -t $lx p/[0-9][0-9]-*.sh p/status.sh p/rollback-to-ugos.sh p/run.sh p/wait.sh
         patchShebangs --host $lx
         for f in $lx/[0-9][0-9]-*.sh; do
           makeWrapper $f $out/bin/installer-$(basename $f .sh) ${wrap}
         done
         makeWrapper $lx/status.sh $out/bin/installer-status ${wrap}
         makeWrapper $lx/rollback-to-ugos.sh $out/bin/installer-rollback-to-ugos ${wrap}
+        makeWrapper $lx/run.sh $out/bin/installer-run ${wrap}
+        makeWrapper $lx/wait.sh $out/bin/installer-wait ${wrap}
         runHook postInstall
       '';
   };
@@ -196,15 +198,27 @@ let
     DR_NORMALIZE_TREES = map (p: p.path) normalize.paths;
     DR_NORMALIZE_EXCLUDE = normalize.exclude;
     DR_ROOTS_RULES = "${tc.system.build.nasCutover.rootsRules}";
-    DR_CONSUME_RULES = "${tc.system.build.nasCutover.consumeRules}";
+    # Paperless runs as root and chowns consume to 0:0 at every start: SMB writes through an ACL.
+    DR_CONSUME_DIR = "/volume1/Paperless/consume";
     DR_SMB_GUARDS = "${tc.system.build.nasSmbGuards}";
     # The one system this image installs; a string only, so its closure is not in the image.
     DR_NAS_TOPLEVEL = builtins.unsafeDiscardStringContext tc.system.build.toplevel.outPath;
     DR_DISKO_SCRIPT = "${tc.system.build.diskoScript}";
     DR_DISKO_DEVICE = tc.disko.devices.disk.system.device;
+    # disko's disk-deactivate, which the disko script runs on the device first: reviewed
+    # 2026-11-03 (it walks only the given disk's lsblk tree; the zfs swap part matches zd* only).
+    # A new disko changes these and 05 stops until someone reviews the new one and updates them.
+    DR_DISKO_DEACTIVATE = lib.concatStringsSep " " [
+      "disk-deactivate=1d2b83b52f52d47c1d5abc85fbe820d51f4ed14800a22372fff181373dead2d4"
+      "disk-deactivate.jq=7e5d7ecb4acfeba3898387fcbbd4490b7355b6ffa32770fa88bf7744585aa958"
+      "zfs-swap-deactivate.jq=e4e8a0aa3f5500256c06fbb63b6a74773cc0e16bb8bf5f3a3f8a736cc8f22ace"
+    ];
     DR_SYSTEM_DISK_MODEL = facts.systemNvme.model;
     DR_SYSTEM_DISK_SERIAL = facts.systemNvme.serial;
     DR_SYSTEM_DISK_BYTES = toString facts.systemNvmeBytes;
+    # UGREEN's 8 bytes at the end of every superblock copy: as UGOS left them, and after --ugacl 0.
+    DR_UGACL_TAIL = facts.ugaclTail;
+    DR_STOCK_TAIL = facts.stockTail;
     DR_HOSTKEYS_FILE = "${cfg.hostKeysFile}";
     DR_SOPS_RECIPIENT_FILE = "${cfg.sopsRecipientFile}";
     DR_SOPS_FILE = if sopsSecret == null then "" else "${sopsSecret.sopsFile}";
@@ -395,6 +409,22 @@ in
         done
       '';
     };
+    # On the console, for whoever is at the box: a rescue boot has fresh host keys, compare these
+    # with what ssh shows before streaming anything decrypted into it.
+    systemd.services.installer-host-key-fingerprints = {
+      description = "Show this installer's SSH host key fingerprints on the console";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "sshd.service" ];
+      path = [ pkgs.openssh ];
+      serviceConfig = {
+        Type = "oneshot";
+        StandardOutput = "journal+console";
+      };
+      script = ''
+        echo "nas-installer SSH host keys (compare with what ssh shows):"
+        for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -l -f "$k"; done
+      '';
+    };
 
     users.motd = ''
 
@@ -402,7 +432,8 @@ in
         touch /run/installer-alive    within ${kx.aliveTimeout} of boot, or it reboots by itself
         touch /run/installer-extend   to run past ${kx.maxRuntime}; each touch counts for ${toString (kx.extendValid / 60)} min
         installer-status              where are we (allowlist, hold, steps, write counters)
-        procedure                     installer-00-preflight ... installer-06-verify-reboot
+        procedure                     installer-00-preflight, -01-image-system-disk stream (in the
+                                      session); installer-run 02 ... 06 (detached: installer-wait 0N)
         way back                      installer-rollback-to-ugos (RUNBOOK: "Rollback")
         RUNBOOK                       /etc/installer/RUNBOOK.md
       Once the pools are cleared (03) or the system disk rewritten (05), the image is HELD: no
