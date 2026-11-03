@@ -7,7 +7,8 @@
   # Storage, users, Samba and #recycle retention on a replica of the real disk stack, through
   # the phase-4 UGACL flag clear.
   nas-base = import ./base.nix { inherit pkgs inputs; };
-  # The ported restic units and scripts: USB tier 1, offsite copy over sftp, lock deferral.
+  # The ported restic units and scripts: USB tier 1, offsite copy over sftp, lock deferral, and
+  # the direct upload of the irreplaceable set with the prunes that wait for it.
   restic-backup = import ../backup/test.nix { inherit pkgs inputs; };
   # jonaa's user units in a lingering user manager, and the two ported watchdogs.
   user-services = import ../user-scripts/test.nix { inherit pkgs inputs; };

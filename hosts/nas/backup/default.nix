@@ -1,7 +1,13 @@
 # Tier-1 restic backup to the USB disk (daily) and the offsite copy to the Hetzner Storage Box
 # (weekly), ported from UGOS behaviour-preservingly: ./backup.sh and ./offsite-copy.sh are the
-# UGOS scripts (originals in ./ugos-original/), packaged by ./scripts.nix; the units/timers below
-# are the UGOS ones. Unit names matter: backup.sh probes `restic-offsite.service` by name.
+# UGOS scripts (originals in ./ugos-original/), packaged by ./scripts.nix; those units/timers
+# below are the UGOS ones. Unit names matter: backup.sh probes `restic-offsite.service` by name,
+# offsite-repo.sh `restic-offsite-irreplaceable.service`.
+#
+# What goes where (./sets.sh): the USB repo gets both sets nightly. Hetzner gets the main set by
+# the weekly copy and the irreplaceable set by its own nightly backup straight from the pool
+# (restic-offsite-irreplaceable, new on NixOS, ./offsite-direct.sh says why: the repos' chunker
+# polynomials differ, so the copy must not ship that set too).
 #
 # Secrets stay where they are on pool2 and are only referenced by path:
 #   /volume2/docker/restic/{backup.key,hetzner_ed25519,restic.env}
@@ -133,6 +139,42 @@ in
       OnCalendar = "Sun 04:30";
       Persistent = true;
       RandomizedDelaySec = "30m";
+    };
+  };
+
+  # The irreplaceable set straight into the offsite repo, one snapshot per tree. Both pools: the
+  # trees are on pool1, key, log and state on pool2. No USB disk, and no ordering against
+  # restic-backup: another repo, backup.sh's lock probes do not see this unit, and the RAID takes
+  # both readers. The first runs last days: Type=oneshot has no start timeout, and a timer that
+  # fires while one runs merges into the running start job, so no second instance starts.
+  systemd.services.restic-offsite-irreplaceable = guard pools // {
+    description = "restic irreplaceable set direct to Hetzner storage box";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ] ++ map mountUnit pools;
+    inherit environment;
+    serviceConfig = {
+      Type = "oneshot";
+      EnvironmentFile = "${resticDir}/restic.env";
+      ExecStart = "${scripts.restic-offsite-direct}/bin/restic-offsite-direct";
+      Nice = 15;
+      IOSchedulingClass = "idle";
+      CPUSchedulingPolicy = "idle";
+      # A stop (by hand, or a shutdown) leaves the state "running": the prune keeps waiting and
+      # the next run resumes. Not a failure worth a push, as for the copy.
+      SuccessExitStatus = "SIGTERM";
+    };
+    # A switch must not kill a run that may have been uploading for a day.
+    restartIfChanged = false;
+  };
+
+  systemd.timers.restic-offsite-irreplaceable = {
+    description = "Nightly restic upload of the irreplaceable set to Hetzner";
+    wantedBy = [ "timers.target" ];
+    # Before the 03:30 USB backup: a run with nothing new to upload is done by then.
+    timerConfig = {
+      OnCalendar = "*-*-* 01:30:00";
+      Persistent = true;
+      RandomizedDelaySec = 900;
     };
   };
 }

@@ -22,6 +22,11 @@ let
       }
       // args
     );
+
+  # Shared fragments, put in front of the scripts that use them: what goes where (host NAS, the
+  # two path groups) and the Hetzner repo (connection, credentials, the direct upload's state).
+  sets = builtins.readFile ./sets.sh;
+  offsiteRepo = builtins.readFile ./offsite-repo.sh;
 in
 {
   restic-backup = mkScript {
@@ -37,7 +42,7 @@ in
     ];
     # The exclude list lives in the repo now; /volume2/docker/restic/exclude.txt is no longer read.
     runtimeEnv.EXCLUDE_FILE = "${./exclude.txt}";
-    text = builtins.readFile ./backup.sh;
+    text = sets + builtins.readFile ./backup.sh;
   };
 
   restic-offsite-copy = mkScript {
@@ -47,8 +52,21 @@ in
       pkgs.restic
       pkgs.util-linux
       pkgs.openssh # restic's sftp.command is plain `ssh`
+      pkgs.procps # direct_status: pgrep
+      systemd # direct_status: systemctl is-active
     ];
-    text = builtins.readFile ./offsite-copy.sh;
+    text = sets + offsiteRepo + builtins.readFile ./offsite-copy.sh;
+  };
+
+  restic-offsite-direct = mkScript {
+    name = "restic-offsite-direct";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.restic
+      pkgs.openssh
+    ];
+    runtimeEnv.EXCLUDE_FILE = "${./exclude.txt}";
+    text = sets + offsiteRepo + builtins.readFile ./offsite-direct.sh;
   };
 
   restic-offsite-prune = mkScript {
@@ -57,7 +75,9 @@ in
       pkgs.coreutils
       pkgs.restic
       pkgs.openssh
+      pkgs.procps
+      systemd
     ];
-    text = builtins.readFile ./offsite-prune.sh;
+    text = offsiteRepo + builtins.readFile ./offsite-prune.sh;
   };
 }

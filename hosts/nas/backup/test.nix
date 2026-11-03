@@ -1,8 +1,9 @@
 # NixOS VM test for the ported restic backup. Runs the real units and scripts of ./default.nix
 # against a tiny fake NAS (the production absolute paths, on tmpfs "pools"), a local repo on a
 # labelled disk standing in for the USB drive, a fake `docker`, and a local sshd standing in for the
-# Hetzner Storage Box (the offsite script's host name and port 23, resolved to localhost). Failed and
-# refused runs are pushed to (a fake) Home Assistant through notify.nix.
+# Hetzner Storage Box (the offsite scripts' host name and port 23, resolved to localhost): the weekly
+# copy of the main set, the nightly direct upload of the irreplaceable set, and the prunes that wait
+# for it. Failed and refused runs are pushed to (a fake) Home Assistant through notify.nix.
 #
 # checks.x86_64-linux.restic-backup (tests/default.nix):
 #   nix build path:.#checks.x86_64-linux.restic-backup -L

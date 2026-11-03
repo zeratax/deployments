@@ -1,10 +1,10 @@
 # Tier-1 restic backup: resolve+mount USB by label, dump DBs, back up, prune, check.
 #
 # Port of the UGOS /volume2/docker/restic/backup.sh (see ./ugos-original/backup.sh), packaged by
-# ./scripts.nix as `restic-backup`. Logic is unchanged; the deliberate differences are marked
-# "NixOS:". No `set -e` on purpose (scripts.nix passes bashOptions = nounset + pipefail): every
-# step's exit code is captured and folded into status.json below. PATH is the packaged
-# runtimeInputs only.
+# ./scripts.nix as `restic-backup` behind ./sets.sh (SNAPSHOT_HOST and the two path groups).
+# Logic is unchanged; the deliberate differences are marked "NixOS:". No `set -e` on purpose
+# (scripts.nix passes bashOptions = nounset + pipefail): every step's exit code is captured and
+# folded into status.json below. PATH is the packaged runtimeInputs only.
 
 # NixOS: always the Nix restic. restic.env (EnvironmentFile=, which beats Environment= in
 # systemd) still names the dead UGOS /nix/store/...-restic-0.19.0, so override it right here.
@@ -13,10 +13,7 @@ RESTIC_BIN=$(command -v restic)
 : "${EXCLUDE_FILE:?}"
 : "${RESTIC_PASSWORD_FILE:?}"; : "${RESTIC_USB_LABEL:?}"; : "${RESTIC_REPO_SUBDIR:?}"
 DIR=/volume2/docker/restic; DUMPS="$DIR/dumps"; LOG="$DIR/backup.log"
-# NixOS: the UGOS hostname was `NAS`, the NixOS one is `nas`. restic matches the parent snapshot
-# and the forget groups by host, so without this the first run would re-read every source and
-# the old snapshots would never age out of their own group.
-SNAPSHOT_HOST=NAS
+# NixOS: SNAPSHOT_HOST=NAS, the UGOS hostname (sets.sh says why).
 exec >>"$LOG" 2>&1
 echo "===== $(date '+%F %T') restic backup start ====="
 # The disk is mounted at /mnt/tier1-backup by fstab on NixOS; resolving by label and asking
@@ -38,6 +35,8 @@ if ! "$RESTIC_BIN" cat config >/dev/null 2>&1; then echo "repo not initialized �
 # "active" — `is-active --quiet` returns 3 for that and would never fire. Match the state
 # name instead. Both probes are needed: the unit covers offsite-copy.sh's 60s retry sleeps
 # (no restic process exists then), the pgrep covers a copy started by hand outside systemd.
+# NixOS: the nightly direct upload (restic-offsite-irreplaceable, offsite-direct.sh) is no copy
+# here: it only writes the Hetzner repo and never locks this one.
 # NixOS: a one-off seed of the "irreplaceable" set (restic-seed-irreplaceable.service, or a
 # `restic backup --tag seed ...` started by hand) holds a lock on this repo for days on the SMR
 # USB disk, so it counts as a running copy for the lock handling below, and the nightly run does
@@ -82,13 +81,12 @@ dst.close(); src.close()
 EOF
 
 "$RESTIC_BIN" backup --tag scheduled --host "$SNAPSHOT_HOST" --exclude-file="$EXCLUDE_FILE" \
-  /volume1/@home/jonaa \
-  /volume1/Media/Photos /volume1/Paperless /volume2/docker
+  "${MAIN_SET[@]}"
 rc_main=$?
 
 # NixOS: the small irreplaceable shares were in no restic set at all (README § Decisions). A
-# separate path group, so the main set above keeps its own parent snapshot; the shares keep a
-# #recycle bin (Samba recycle VFS) that must not be backed up.
+# separate path group, so the main set above keeps its own parent snapshot; the shares' #recycle
+# bins stay out (IRREPLACEABLE_EXCLUDES, sets.sh).
 # While the seed job is still uploading that very data (one restic call per directory), a second
 # backup of it would only fight the seed for the SMR disk: skip the group this cycle, say so, and
 # report it in status.json ("irreplaceable_skipped"). The seed's snapshots are per directory, so
@@ -99,8 +97,8 @@ if seed_running; then
   rc_irr=0; irr_skipped=true
 else
   "$RESTIC_BIN" backup --tag scheduled --tag irreplaceable --host "$SNAPSHOT_HOST" \
-    --exclude-file="$EXCLUDE_FILE" --exclude '**/#recycle' \
-    /volume1/Projects /volume1/Games/Saves /volume1/Archive/tm-geoshots /volume1/Resources
+    --exclude-file="$EXCLUDE_FILE" "${IRREPLACEABLE_EXCLUDES[@]}" \
+    "${IRREPLACEABLE[@]}"
   rc_irr=$?
 fi
 
