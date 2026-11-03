@@ -5,6 +5,9 @@
   # CLI used for `docker exec ... pg_dumpall`. default.nix passes the daemon's own package.
   docker,
   systemd ? pkgs.systemd,
+  # `nas-notify <title> <message>` (config.nas.notify.command): pushes a warning that does not
+  # fail the run. Returns at once, always exits 0.
+  notify,
 }:
 let
   mkScript =
@@ -52,10 +55,12 @@ in
       pkgs.restic
       pkgs.util-linux
       pkgs.openssh # restic's sftp.command is plain `ssh`
+      pkgs.jq # which local snapshots to copy
       pkgs.procps # direct_status: pgrep
       systemd # direct_status: systemctl is-active
     ];
-    text = sets + offsiteRepo + builtins.readFile ./offsite-copy.sh;
+    runtimeEnv.NAS_NOTIFY = notify;
+    text = offsiteRepo + builtins.readFile ./offsite-copy.sh;
   };
 
   restic-offsite-direct = mkScript {
@@ -64,8 +69,12 @@ in
       pkgs.coreutils
       pkgs.restic
       pkgs.openssh
+      pkgs.procps # direct_by_hand: pgrep
     ];
-    runtimeEnv.EXCLUDE_FILE = "${./exclude.txt}";
+    runtimeEnv = {
+      EXCLUDE_FILE = "${./exclude.txt}";
+      NAS_NOTIFY = notify;
+    };
     text = sets + offsiteRepo + builtins.readFile ./offsite-direct.sh;
   };
 

@@ -20,10 +20,11 @@
 
 # NixOS: the key and the log are root-only, say so instead of failing on the first redirect.
 if [ "$(id -u)" != 0 ]; then echo "restic-offsite-prune: run as root (sudo restic-offsite-prune)" >&2; exit 1; fi
+# Nothing but one optional --force: anything else (--dry-run, say) must not prune for real.
 force=0
-case "${1:-}" in
-  "") ;;
-  --force) force=1 ;;
+case "$#:${1:-}" in
+  0:) ;;
+  1:--force) force=1 ;;
   *) echo "usage: restic-offsite-prune [--force]" >&2; exit 2 ;;
 esac
 

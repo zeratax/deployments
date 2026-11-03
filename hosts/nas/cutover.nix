@@ -178,6 +178,7 @@ in
       timers = [
         "restic-backup.timer"
         "restic-offsite.timer"
+        "restic-offsite-irreplaceable.timer"
         "btrfs-scrub.timer"
         "btrbk-pool1.timer"
         "btrbk-pool2.timer"

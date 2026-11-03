@@ -26,14 +26,17 @@ referenced by path only.
   Archive/tm-geoshots, Resources go into restic (USB + Hetzner).
 - **Backups (2026-11-03):** the USB repo gets both sets nightly, as two path groups: the main set
   (home, Photos, Paperless, docker) and the irreplaceable set (the four trees above). Hetzner gets
-  the main set by the weekly `restic copy` (that path group only) and the irreplaceable set by its
-  own nightly `restic backup` straight from pool1 (`restic-offsite-irreplaceable`, 01:30), one
-  snapshot per tree, host `NAS`, continuing the one-off direct upload started on UGOS. Why: the
-  two repos have different chunker polynomials. `restic copy` keeps blob ids, so copies dedupe; a
-  direct backup chunks anew and does not dedupe with copied snapshots of the same data, so copying
-  that set as well would store it twice. Hetzner's prune (the copy's, and `restic-offsite-prune`)
-  waits while a direct run is going or its last run left a tree unfinished: it would delete what
-  that tree had uploaded. `backup/sets.sh`, `backup/offsite-direct.sh`.
+  the main set by the weekly `restic copy` (every USB snapshot not tagged `irreplaceable` or
+  `seed`) and the irreplaceable set by its own nightly `restic backup` straight from pool1
+  (`restic-offsite-irreplaceable`, 01:30), one snapshot per tree, host `NAS`, continuing the
+  one-off direct upload started on UGOS. Why: the two repos have different chunker polynomials.
+  `restic copy` keeps blob ids, so copies dedupe; a direct backup chunks anew and does not dedupe
+  with copied snapshots of the same data, so copying that set as well would store it twice.
+  Hetzner's prune (the copy's, and `restic-offsite-prune`) waits while a direct run is going or its
+  last run left a tree unfinished: it would delete what that tree had uploaded. Alarms: a direct
+  run is stopped and pushed after 4 days; the copy fails (pushed) when no direct run has completed
+  for 8 days, and when a forget/prune fails; a copy without the USB disk is pushed as a warning.
+  `backup/sets.sh`, `backup/offsite-direct.sh`, `backup/offsite-copy.sh`.
 - **`#recycle`:** emptied 30 days after the delete (by ctime), what UGOS left in
   the bins 30 days after the cutover; a tree moved into a bin by hand waits as a
   whole until it has been quiet for 30 days (`recycle.nix`).

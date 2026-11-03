@@ -26,12 +26,21 @@ LOG="$DIR/offsite-direct.log"
 # the log tail the OnFailure push carries).
 exec 3>&1 >>"$LOG" 2>&1
 say(){ echo "$*"; echo "$*" >&3; }
-set_state(){ echo "$*" >"$DIRECT_STATE.tmp" && mv -f "$DIRECT_STATE.tmp" "$DIRECT_STATE"; }
+: "${NAS_NOTIFY:?}" # scripts.nix: nas-notify, for a warning that does not fail the run
 
 echo "===== $(date '+%F %T') offsite direct start ====="
-# Before the first upload: a run that dies from here on must leave the state "not complete".
-set_state "running $(date -Is)" || { say "FAILED: cannot write $DIRECT_STATE"; exit 1; }
-failed=()
+# Uploading the same trees twice at once only costs; that run keeps the copy's prune off as well.
+if direct_by_hand; then
+  say "skipped: a direct upload started by hand is running (restic ... --tag offsite-direct)"
+  exit 0
+fi
+# Before the first upload: a run that dies from here on must leave the state "not complete". The
+# first run's start is what the weekly copy measures a missing first complete run against.
+stamp "$DIRECT_STATE" "running $(date -Is)" || { say "FAILED: cannot write $DIRECT_STATE"; exit 1; }
+if [ ! -s "$DIRECT_FIRST" ]; then
+  stamp "$DIRECT_FIRST" "$(date +%s)" || { say "FAILED: cannot write $DIRECT_FIRST"; exit 1; }
+fi
+failed=() unreadable=()
 for tree in "${IRREPLACEABLE[@]}"; do
   # Fails at once: restic would only fail the same way 15 times.
   if [ ! -d "$tree" ]; then say "FAILED: $tree: no such directory"; failed+=("$tree"); continue; fi
@@ -47,7 +56,7 @@ for tree in "${IRREPLACEABLE[@]}"; do
     rc=$?
     case $rc in
       0) say "ok: $tree"; ok=1; break ;;
-      3) say "ok: $tree (some files unreadable, rc=3)"; ok=1; break ;;
+      3) say "ok: $tree (some files unreadable, rc=3)"; unreadable+=("$tree"); ok=1; break ;;
       10 | 12) break ;; # no repository / wrong key: retrying does not help
     esac
     echo "$tree: attempt $attempt failed (rc=$rc, connection drop?) — retry in 60s"
@@ -56,11 +65,22 @@ for tree in "${IRREPLACEABLE[@]}"; do
   [ "$ok" = 1 ] || { say "FAILED: $tree (rc=$rc, attempt $attempt)"; failed+=("$tree"); }
 done
 
+
+# A snapshot without some of its files is still a snapshot (rc=3 is no failure), but say so.
+if [ "${#unreadable[@]}" -gt 0 ]; then
+  "$NAS_NOTIFY" "NAS: restic-offsite-irreplaceable: unreadable files" \
+    "restic could not read some files in ${unreadable[*]}; their snapshots lack them (offsite-direct.log)" || true
+fi
+
 if [ "${#failed[@]}" = 0 ]; then
-  set_state "complete $(date -Is)"
+  # The age stamp first: if the state write fails after it, the state still says "running".
+  if ! stamp "$DIRECT_COMPLETE" "$(date +%s)" || ! stamp "$DIRECT_STATE" "complete $(date -Is)"; then
+    say "FAILED: every tree is done, but $DIRECT_COMPLETE or $DIRECT_STATE could not be written"
+    exit 1
+  fi
   echo "===== $(date '+%F %T') offsite direct done OK ====="
   exit 0
 fi
-set_state "incomplete $(date -Is) ${failed[*]}"
+stamp "$DIRECT_STATE" "incomplete $(date -Is) ${failed[*]}"
 say "===== $(date '+%F %T') offsite direct INCOMPLETE, not backed up: ${failed[*]} ====="
 exit 1

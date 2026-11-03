@@ -25,6 +25,7 @@ let
     inherit pkgs;
     docker = config.virtualisation.docker.package;
     systemd = config.systemd.package;
+    notify = config.nas.notify.command;
   };
 
   resticDir = "/volume2/docker/restic";
@@ -145,8 +146,9 @@ in
   # The irreplaceable set straight into the offsite repo, one snapshot per tree. Both pools: the
   # trees are on pool1, key, log and state on pool2. No USB disk, and no ordering against
   # restic-backup: another repo, backup.sh's lock probes do not see this unit, and the RAID takes
-  # both readers. The first runs last days: Type=oneshot has no start timeout, and a timer that
-  # fires while one runs merges into the running start job, so no second instance starts.
+  # both readers. The first runs last days. The timer cannot fire while its unit is activating:
+  # after a run that crossed 01:30 it starts one catch-up run right away (it counts from its last
+  # trigger), so no overlap and no burst. A second start by hand merges into the running job.
   systemd.services.restic-offsite-irreplaceable = guard pools // {
     description = "restic irreplaceable set direct to Hetzner storage box";
     wants = [ "network-online.target" ];
@@ -162,6 +164,11 @@ in
       # A stop (by hand, or a shutdown) leaves the state "running": the prune keeps waiting and
       # the next run resumes. Not a failure worth a push, as for the copy.
       SuccessExitStatus = "SIGTERM";
+      # A run that never ends must alarm: past this it is stopped as Result=timeout, which is a
+      # failure (pushed) whatever SuccessExitStatus says. Well above the initial upload's days;
+      # the next run resumes from what was uploaded. The weekly copy alarms on runs that stop
+      # completing (offsite-copy.sh, MAX_DIRECT_DAYS).
+      TimeoutStartSec = "4d";
     };
     # A switch must not kill a run that may have been uploading for a day.
     restartIfChanged = false;

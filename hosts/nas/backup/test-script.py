@@ -22,6 +22,9 @@ OFFSITE = (
 DIRECT_UNIT = "restic-offsite-irreplaceable.service"
 DIRECT_LOG = "/volume2/docker/restic/offsite-direct.log"
 DIRECT_STATE = "/volume2/docker/restic/offsite-direct.state"
+DIRECT_COMPLETE = "/volume2/docker/restic/offsite-direct.complete"
+DIRECT_FIRST = "/volume2/docker/restic/offsite-direct.first-start"
+BOX_REPO = "/home/u628131-sub2/restic-offsite"  # the Storage Box's repo, seen from inside the VM
 MAIN_PATHS = ["/volume1/@home/jonaa", "/volume1/Media/Photos", "/volume1/Paperless", "/volume2/docker"]
 # the irreplaceable trees in upload order, smallest first (sets.sh)
 TREES = ["/volume1/Resources", "/volume1/Games/Saves", "/volume1/Archive/tm-geoshots", "/volume1/Projects"]
@@ -54,6 +57,11 @@ REFUSED = "NAS: restic-backup.service did not run (a unit it needs is down)"
 OFFSITE_REFUSED = "NAS: restic-offsite.service did not run (a unit it needs is down)"
 DIRECT_FAILED = "NAS: restic-offsite-irreplaceable.service failed (exit-code)"
 DIRECT_REFUSED = "NAS: restic-offsite-irreplaceable.service did not run (a unit it needs is down)"
+DIRECT_TIMEOUT = "NAS: restic-offsite-irreplaceable.service failed (timeout)"
+OFFSITE_FAILED = "NAS: restic-offsite.service failed (exit-code)"
+# warnings the scripts push themselves (nas-notify), without failing the run
+NOTHING_COPIED = "NAS: restic-offsite: nothing copied"
+UNREADABLE = "NAS: restic-offsite-irreplaceable: unreadable files"
 
 
 def ha_messages(title: str) -> list:
@@ -119,6 +127,16 @@ def log_since(path: str, offset: int) -> str:
     return machine.succeed(f"tail -c +{offset + 1} {path}")
 
 
+def run_copy(ok: bool) -> str:
+    """Run the weekly copy, which must succeed (or fail, if not `ok`); its part of the log."""
+    off = log_size(OFFSITE_LOG)
+    if ok:
+        machine.succeed("systemctl start restic-offsite.service")
+    else:
+        machine.fail("systemctl start restic-offsite.service")
+    return log_since(OFFSITE_LOG, off)
+
+
 start_all()
 machine.wait_for_unit("multi-user.target")
 
@@ -156,6 +174,7 @@ with subtest("units and timers carry the UGOS schedule"):
         "IOSchedulingClass=idle",
         "CPUSchedulingPolicy=idle",
         "SuccessExitStatus=SIGTERM",  # a stop leaves a resumable run, no push
+        "TimeoutStartSec=4d",  # but a run that never ends is pushed
         # both pools (trees on pool1; key, log, state on pool2), and nothing else
         "After=network-online.target volume1.mount volume2.mount\n",
         "Requisite=volume1.mount volume2.mount\n",
@@ -349,28 +368,41 @@ with subtest("the Storage Box, holding what UGOS left there"):
     assert len(RETIRED) == 1, offsite_snapshots()
     # The UGOS seed of the irreplaceable set on the USB disk: per-tree snapshots.
     machine.succeed(f"{RESTIC} backup --host NAS --tag seed --tag irreplaceable /volume1/Projects")
+    # A main-set night with a source missing (rc=3): only 3 of the 4 paths recorded.
+    machine.succeed(f"{RESTIC} backup --host NAS --tag scheduled /volume1/@home/jonaa /volume1/Media/Photos /volume2/docker")
+    short = [s for s in snapshots() if len(s["paths"]) == 3]
+    assert len(short) == 1, short
+    SHORT_MAIN = short[0]["id"]
+    # Anything else that reaches the USB repo, another host's say.
+    machine.succeed(f"{RESTIC} backup --host nas /volume1/Paperless")
 
-with subtest("weekly copy: the main set only, and no prune before a direct run finished"):
+with subtest("weekly copy: all but the irreplaceable set, no prune before a direct run finished"):
     off = log_size(OFFSITE_LOG)
     machine.succeed("systemctl start restic-offsite.service")  # oneshot: blocks until the copy is done
     local = {s["id"]: s for s in snapshots()}
-    main_ids = {i for i, s in local.items() if sorted(s["paths"]) == sorted(MAIN_PATHS)}
-    assert len(main_ids) >= 2 and len(local) > len(main_ids) + 1, local  # + irreplaceable, seed, retired
+    # by exclusion: every local snapshot not tagged irreplaceable or seed
+    shipped = {i for i, s in local.items() if not {"irreplaceable", "seed"} & set(s.get("tags", []))}
+    assert SHORT_MAIN in shipped and RETIRED_SRC in shipped and len(shipped) >= 5, local
     offsite = offsite_snapshots()
     # `restic copy` gives the copies new ids and records the source id in `original`
     copied = {s["original"]: s for s in offsite if "original" in s}
-    assert set(copied) == main_ids | {RETIRED_SRC}, (main_ids, offsite)
-    assert all(copied[i]["tree"] == local[i]["tree"] for i in main_ids), (local, offsite)
+    assert set(copied) == shipped, (shipped, offsite)  # the 3-path night and the other host too
+    assert all(copied[i]["tree"] == local[i]["tree"] for i in shipped), (local, offsite)
+    assert [s.get("original") for s in offsite].count(RETIRED_SRC) == 1, offsite  # not copied again
     # no irreplaceable USB snapshot went offsite: neither the 4-path group nor a seed
     assert not [s for s in offsite if sorted(s["paths"]) == sorted(TREES)], offsite
     assert not [s for s in offsite if "seed" in s.get("tags", [])], offsite
-    assert ONE_OFF in {s["id"] for s in offsite} and RETIRED[0] in {s["id"] for s in offsite}, offsite
+    assert ONE_OFF in {s["id"] for s in offsite}, offsite
     run = log_since(OFFSITE_LOG, off)
     assert "copy attempt 1" in run and "FAILED" not in run, run
     assert "no direct run has finished yet): prune deferred" in run, run
     assert "Applying Policy" in run and "running prune" not in run, run  # forget only
     assert "offsite done OK (prune deferred)" in run, run
     assert JUNK <= offsite_packs(), "the packs of the broken-off upload are gone"
+    # no direct run yet: the clock for a first complete one starts at this copy
+    FIRST = machine.succeed(f"cat {DIRECT_FIRST}").strip()
+    assert FIRST.isdigit(), FIRST
+    machine.succeed(f"test ! -e {DIRECT_COMPLETE}")
 
 with subtest("direct upload: one snapshot per tree, host NAS, its tags, the one-off's as parent"):
     machine.succeed("umount /mnt/tier1-backup")  # it needs no USB disk
@@ -378,6 +410,8 @@ with subtest("direct upload: one snapshot per tree, host NAS, its tags, the one-
     machine.succeed("systemctl start " + DIRECT_UNIT)  # oneshot: blocks until the run is done
     assert unit_prop(DIRECT_UNIT, "Result") == "success"
     machine.succeed(f"grep -q '^complete ' {DIRECT_STATE}")
+    assert machine.succeed(f"cat {DIRECT_COMPLETE}").strip().isdigit()
+    assert machine.succeed(f"cat {DIRECT_FIRST}").strip() == FIRST  # set once, never moved
     new = [s for s in direct_snapshots() if s["id"] not in before]
     assert [s["paths"] for s in new] == [[t] for t in TREES], new  # one per tree, smallest first
     for s in new:
@@ -425,7 +459,8 @@ with subtest("a direct run going: no second one, the copy defers forget+prune, t
     machine.succeed(f"systemctl start --no-block {DIRECT_UNIT}")
     wait_activating(DIRECT_UNIT)
     invocation = unit_prop(DIRECT_UNIT, "InvocationID")
-    machine.succeed(f"systemctl start --no-block {DIRECT_UNIT}")  # what the timer does when it fires
+    # a second start (by hand; the timer cannot fire while its unit runs) merges into the running one
+    machine.succeed(f"systemctl start --no-block {DIRECT_UNIT}")
     assert unit_prop(DIRECT_UNIT, "ActiveState") == "activating", unit_prop(DIRECT_UNIT, "ActiveState")
     assert unit_prop(DIRECT_UNIT, "InvocationID") == invocation, "a second run started"
     off = log_size(OFFSITE_LOG)
@@ -454,6 +489,11 @@ with subtest("a direct run going: no second one, the copy defers forget+prune, t
     )
     out = machine.fail("restic-offsite-prune 2>&1")
     assert "is running" in out, out
+    # and the unit does not start a second upload of the same trees beside it
+    state, off = machine.succeed(f"cat {DIRECT_STATE}"), log_size(DIRECT_LOG)
+    machine.succeed("systemctl start " + DIRECT_UNIT)  # exit 0 at once
+    assert "skipped: a direct upload started by hand is running" in log_since(DIRECT_LOG, off)
+    assert "attempt 1" not in log_since(DIRECT_LOG, off) and machine.succeed(f"cat {DIRECT_STATE}") == state
     machine.succeed("systemctl stop fake-direct.service")
 
 with subtest("an SFTP drop: the attempt is retried, the run completes"):
@@ -488,12 +528,98 @@ with subtest("a tree that fails: pushed, the run incomplete, the prunes wait, --
     out = machine.fail("restic-offsite-prune 2>&1")
     assert "incomplete" in out and "--force" in out, out
     assert junk <= offsite_packs(), "restic-offsite-prune pruned the unfinished upload's packs"
+    out = machine.fail("restic-offsite-prune --force --dry-run 2>&1")  # one --force, nothing else
+    assert "usage" in out, out
+    assert junk <= offsite_packs(), "--force --dry-run pruned for real"
     machine.succeed("restic-offsite-prune --force")
     assert not junk & offsite_packs(), "--force did not prune"
     machine.succeed(f"grep -q -- '-- --force: direct upload incomplete' {OFFSITE_LOG}")
     machine.succeed("mv /volume1/Games/Saves.away /volume1/Games/Saves")
     machine.succeed("systemctl start " + DIRECT_UNIT)
     machine.succeed(f"grep -q '^complete ' {DIRECT_STATE}")
+
+with subtest("the copy without the USB disk: Hetzner's retention still runs, the skipped copy is pushed"):
+    machine.succeed("umount /mnt/tier1-backup")
+    run = run_copy(True)  # a warning, no failure
+    assert "not mounted: nothing copied this week" in run and "copy attempt" not in run, run
+    assert "Applying Policy" in run and "offsite done OK (nothing copied)" in run, run
+    wait_pushed(NOTHING_COPIED, 1)
+    machine.succeed("mount /dev/vdb /mnt/tier1-backup")
+
+with subtest("the copy: a forget it cannot lock is deferred, any other forget failure fails it"):
+    # a backup holding the box's lock, as a direct run that started in between would
+    machine.succeed("mkdir -p /volume2/slow && head -c 2000000 /dev/urandom > /volume2/slow/blob")
+    machine.succeed(  # a transient unit's PATH lacks the system profile (restic, ssh)
+        "systemd-run --unit=slow-backup --setenv=PATH=/run/current-system/sw/bin"
+        " /run/current-system/sw/bin/bash -c "
+        + shlex.quote(f"{OFFSITE} --limit-upload 1 backup --host NAS --tag slow /volume2/slow")
+    )
+    machine.wait_until_succeeds(
+        f"systemctl is-active -q slow-backup.service && {OFFSITE} list locks --no-lock | grep -q .", timeout=120
+    )
+    run = run_copy(True)
+    assert "the repository is locked" in run and "offsite done OK (forget deferred: locked)" in run, run
+    machine.succeed("systemctl stop slow-backup.service && rm -rf /volume2/slow")
+    # snapshot files the box does not let it delete: forget fails with rc=3, so does the copy
+    machine.succeed("systemctl start " + DIRECT_UNIT)  # one more snapshot per tree, so forget has some to remove
+    machine.succeed(f"chmod a-w {BOX_REPO}/snapshots && umount /mnt/tier1-backup")  # no copy, nothing written
+    run = run_copy(False)
+    assert "FAILED: forget/prune rc=3" in run and "offsite FAILED" in run, run
+    wait_pushed(OFFSITE_FAILED, 1)
+    assert "forget/prune rc=3" in ha_messages(OFFSITE_FAILED)[0], ha_messages(OFFSITE_FAILED)
+    wait_pushed(NOTHING_COPIED, 2)
+    machine.succeed(f"chmod u+w {BOX_REPO}/snapshots && mount /dev/vdb /mnt/tier1-backup")
+
+with subtest("the copy fails (pushed) once the direct upload has not completed for 8 days"):
+    machine.succeed(f"date -d '10 days ago' +%s > {DIRECT_COMPLETE}")
+    run = run_copy(False)
+    assert "FAILED: the direct upload last completed 10d ago (limit 8d)" in run, run
+    wait_pushed(OFFSITE_FAILED, 2)
+    # before the first complete run the clock runs from the first start (the initial upload takes days)
+    machine.succeed(f"rm {DIRECT_COMPLETE} && date -d '3 days ago' +%s > {DIRECT_FIRST}")
+    assert "offsite done OK" in run_copy(True)
+    machine.succeed(f"date -d '10 days ago' +%s > {DIRECT_FIRST}")
+    run = run_copy(False)
+    assert "has not completed once in the 10d since its first start (limit 8d)" in run, run
+    wait_pushed(OFFSITE_FAILED, 3)
+    machine.succeed("systemctl start " + DIRECT_UNIT)  # a complete run resets the clock
+    assert "offsite done OK" in run_copy(True)
+
+with subtest("the direct upload: unreadable files are a warning push, an unwritable state fails it"):
+    # a file that even root cannot read (a write-only sysctl bound into the tree): rc=3
+    machine.succeed(
+        "touch /volume1/Resources/unreadable"
+        " && mount --bind /proc/sys/vm/drop_caches /volume1/Resources/unreadable"
+    )
+    machine.fail("cat /volume1/Resources/unreadable")
+    off = log_size(DIRECT_LOG)
+    machine.succeed("systemctl start " + DIRECT_UNIT)  # rc=3 is no failure
+    assert "ok: /volume1/Resources (some files unreadable, rc=3)" in log_since(DIRECT_LOG, off)
+    machine.succeed(f"grep -q '^complete ' {DIRECT_STATE}")
+    wait_pushed(UNREADABLE, 1)
+    assert "/volume1/Resources" in ha_messages(UNREADABLE)[0], ha_messages(UNREADABLE)
+    machine.succeed("umount /volume1/Resources/unreadable && rm /volume1/Resources/unreadable")
+    # every tree done, but the age stamp cannot be written: the run fails, the state stays "running"
+    machine.succeed(f"mkdir {DIRECT_COMPLETE}.tmp")
+    machine.fail("systemctl start " + DIRECT_UNIT)
+    wait_pushed(DIRECT_FAILED, 2)
+    state = machine.succeed(f"cat {DIRECT_STATE}")
+    assert state.startswith("running "), state
+    machine.succeed(f"rmdir {DIRECT_COMPLETE}.tmp")
+    machine.succeed("systemctl start " + DIRECT_UNIT)
+    machine.succeed(f"grep -q '^complete ' {DIRECT_STATE}")
+
+with subtest("a run that never ends times out, and that is pushed although SIGTERM counts as clean"):
+    dropin = f"/run/systemd/system/{DIRECT_UNIT}.d"
+    machine.succeed(
+        f"mkdir -p {dropin} && printf '[Service]\\nExecStart=\\nExecStart=/run/current-system/sw/bin/sleep 3600"
+        f"\\nTimeoutStartSec=5s\\n' > {dropin}/fake.conf && systemctl daemon-reload"
+    )
+    machine.fail("systemctl start " + DIRECT_UNIT)  # gives up after 5 s
+    assert unit_prop(DIRECT_UNIT, "Result") == "timeout", unit_prop(DIRECT_UNIT, "Result")
+    wait_pushed(DIRECT_TIMEOUT, 1)
+    long_running(DIRECT_UNIT, False)  # removes the drop-in
+    machine.succeed("systemctl reset-failed " + DIRECT_UNIT)
 
 with subtest("a running seed job defers forget+check (copy_running), as a warning-free no-op"):
     before = {s["id"] for s in snapshots()}
@@ -603,7 +729,7 @@ with subtest("an unmounted pool1 blocks the nightly run without being mounted fo
     assert "dependency" in out.lower(), out
     machine.fail("mountpoint -q /volume1")
     wait_pushed(DIRECT_REFUSED, 2)
-    assert ha_titles().count(DIRECT_FAILED) == 1, ha_titles()
+    assert ha_titles().count(DIRECT_FAILED) == 2 and ha_titles().count(DIRECT_TIMEOUT) == 1, ha_titles()
     copies = int(machine.succeed(f"grep -c 'offsite done OK' {OFFSITE_LOG}"))
     machine.succeed("systemctl start restic-offsite.service")  # a real copy: the main set's new snapshots
     assert int(machine.succeed(f"grep -c 'offsite done OK' {OFFSITE_LOG}")) == copies + 1
