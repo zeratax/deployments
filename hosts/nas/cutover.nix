@@ -169,7 +169,6 @@ in
         "wyoming_openai_onnx"
       ];
       userUnits = [
-        "archive-browser.target"
         "home-briefing.target"
         "media-encoder.service"
         "atlas-sync.service"

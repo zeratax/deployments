@@ -115,8 +115,10 @@ in
     enable = true;
     allowedTCPPorts = [
       7788 # media-encoder (http://nas.local:7788)
-      8234 # archive-browser backend
-      5173 # archive-browser frontend
+      8234 # archive-browser backend (system service)
+      8235 # archive-browser DEV backend (user unit, started by hand)
+      5173 # archive-browser UI (caddy)
+      5174 # archive-browser DEV frontend (vite, user unit, started by hand)
       8244 # home-briefing backend
       5183 # home-briefing frontend
       8790 # a2f-review

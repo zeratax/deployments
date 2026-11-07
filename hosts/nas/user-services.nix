@@ -9,7 +9,10 @@
 #    (8.1.x, same fork; the closest nixpkgs has)
 #  - shebangs: /bin/bash does not exist on NixOS, scripts are run through bash explicitly; every
 #    unit has a PATH of exactly the tools it shells out to (a user unit has none of a login shell's)
-#  - the three helper scripts (healthcheck, atlas-sync run/watchdog) are packaged from ./user-scripts
+#  - archive-browser: production is no longer a user unit; it is the system service
+#    archive-browser.service (./archive-browser.nix). What stays here are the hot-reload DEV units
+#    archive-browser-dev-* (ports 8235 and 5174), started by hand.
+#  - the helper scripts (atlas-sync run/watchdog) are packaged from ./user-scripts
 # A unit file in ~/.config/systemd/user would shadow the one generated here: CUTOVER-NOTES-services.md.
 #
 # After=/Wants=network-online.target is kept from the originals; the user manager has no such unit,
@@ -82,11 +85,20 @@ let
   };
   uvTools = nixTools ++ [ pkgs.python3 ];
 
-  # The archive-browser scanners shell out to ffmpeg/ffprobe by bare name (duration, thumbnails,
-  # EBU R128) and their probe/loudness numbers were made with UGOS's /usr/bin/ffmpeg, a
-  # 7.1.1-Jellyfin build (the app warns that swapping the ffmpeg changes them). nixpkgs' jellyfin-ffmpeg
-  # is the same fork, 8.1.x, the closest there is (ffmpeg-headless is plain upstream).
+  # The dev backend's scanners shell out to ffmpeg/ffprobe by bare name; production gets the same
+  # jellyfin-ffmpeg from services.archive-browser.ffmpegPackage.
   archiveTools = uvTools ++ [ pkgs.jellyfin-ffmpeg ];
+
+  devDb = "/volume2/tmp/archive-browser-dev/archive.db";
+  seedDevDb = pkgs.writeShellScript "archive-browser-dev-seed-db" ''
+    set -eu
+    [ -e ${devDb} ] && exit 0
+    mkdir -p "$(dirname ${devDb})"
+    # to a temp name first: a half-written copy must not look like a seeded one
+    rm -f ${devDb}.part
+    ${pkgs.sqlite}/bin/sqlite3 /volume2/docker/archive-browser/archive.db ".backup ${devDb}.part"
+    mv ${devDb}.part ${devDb}
+  '';
 
   nixPath = lib.concatStringsSep ":" config.nix.nixPath; # for #!/usr/bin/env nix-shell scripts
 
@@ -106,20 +118,6 @@ let
       // args
     );
   scripts = {
-    archive-browser-healthcheck = mkScript {
-      name = "archive-browser-healthcheck";
-      runtimeInputs = [
-        pkgs.coreutils
-        pkgs.gawk
-        pkgs.gnugrep
-        pkgs.gnused
-        pkgs.curl
-        pkgs.iproute2 # ss
-        pkgs.procps # pgrep, ps
-        systemd
-      ];
-      text = builtins.readFile ./user-scripts/archive-browser-healthcheck.sh;
-    };
     atlas-sync-run = mkScript {
       name = "atlas-sync-run";
       # node for `ob` (an npm global in ~/.npm-global, `#!/usr/bin/env node`)
@@ -177,14 +175,13 @@ in
 
   systemd.user = {
     targets = {
-      archive-browser = mkUnit {
-        description = "Archive Browser (backend + frontend, hot-reload)";
-        # Start/stop both dev servers together: `systemctl --user start archive-browser.target`
+      archive-browser-dev = mkUnit {
+        description = "Archive Browser DEV (backend :8235 + frontend :5174, hot-reload)";
+        # Start by hand, never at login: `systemctl --user start archive-browser-dev.target`
         wants = [
-          "archive-browser-backend.service"
-          "archive-browser-frontend.service"
+          "archive-browser-dev-backend.service"
+          "archive-browser-dev-frontend.service"
         ];
-        wantedBy = [ "default.target" ];
       };
       home-briefing = mkUnit {
         description = "Home Briefing (backend + frontend, hot-reload)";
@@ -197,26 +194,40 @@ in
     };
 
     services = {
-      # ── archive-browser ──────────────────────────────────────────────────────────────────────
-      archive-browser-backend = mkUnit {
-        description = "Archive Browser backend (FastAPI, hot-reload)";
+      # ── archive-browser DEV ──────────────────────────────────────────────────────────────────
+      # Production archive-browser is the system service archive-browser.service
+      # (services.archive-browser, flake input archive-browser; Nix-built, no hot reload). These are
+      # the old hot-reload dev servers, for working on the checkout in ~/projects/archive-browser, on
+      # their own ports (backend 8235, vite 5174) so they run beside production. NOT wantedBy anything:
+      # `systemctl --user start archive-browser-dev.target`.
+      archive-browser-dev-backend = mkUnit {
+        description = "Archive Browser DEV backend (FastAPI, hot-reload, :8235)";
         after = net;
         wants = net;
-        partOf = [ "archive-browser.target" ];
-        wantedBy = [ "archive-browser.target" ];
+        partOf = [ "archive-browser-dev.target" ];
         path = archiveTools;
-        environment = uvEnv;
+        # A SEPARATE DB COPY, not the production one: a dev checkout ahead of production would run
+        # its migrations on the live DB and production would then refuse to start (db.py: DB newer
+        # than the code). Seeded once by ExecStartPre (WAL-safe .backup); /volume2/tmp ages out after
+        # ~10 days, which only means it is reseeded. Thumbs and the game cache stay the REAL dirs:
+        # a copy is far too big, and what a dev run writes there is additive.
+        environment = uvEnv // {
+          ARCHIVE_DB_PATH = devDb;
+          ARCHIVE_THUMB_DIR = "/volume2/docker/archive-browser/thumbs";
+          ARCHIVE_GAME_CACHE_DIR = "/volume2/docker/archive-browser/game-cache";
+        };
         unitConfig = pools;
         serviceConfig = {
           Type = "simple";
           WorkingDirectory = "${proj}/archive-browser";
+          ExecStartPre = seedDevDb;
           # --timeout-graceful-shutdown: a reload otherwise waits forever on an open /media stream
           # (paused video on the phone) and the API hangs (2026-10-02).
           # --reload-dir backend: without it the watcher rglobs the whole working directory (data/,
           # 100+ node_modules) every 0.25 s, i.e. burns ~40% of a core for nothing (2026-10-25).
           ExecStart = develop "archive-browser" (
             "uv run uvicorn backend.main:app --reload --reload-dir backend"
-            + " --host 0.0.0.0 --port 8234 --timeout-graceful-shutdown 5"
+            + " --host 0.0.0.0 --port 8235 --timeout-graceful-shutdown 5"
           );
           Restart = "on-failure";
           RestartSec = 3;
@@ -226,108 +237,25 @@ in
         };
       };
 
-      archive-browser-frontend = mkUnit {
-        description = "Archive Browser frontend (Vite dev server, hot-reload)";
+      archive-browser-dev-frontend = mkUnit {
+        description = "Archive Browser DEV frontend (Vite dev server, hot-reload, :5174)";
         after = net;
         wants = net;
-        partOf = [ "archive-browser.target" ];
-        wantedBy = [ "archive-browser.target" ];
+        partOf = [ "archive-browser-dev.target" ];
         path = nixTools;
+        # vite.config.ts proxies /api /media /display /thumbs to VITE_API_TARGET.
+        environment.VITE_API_TARGET = "http://localhost:8235";
         unitConfig = pools;
         serviceConfig = {
           Type = "simple";
           WorkingDirectory = "${proj}/archive-browser/frontend";
-          # node/npm come from the project's dev shell; vite is a project dep. Proxies /api + /media
-          # to :8234.
-          ExecStart = develop "archive-browser" "npm run dev";
+          # node/npm come from the project's dev shell. --strictPort: fail instead of silently
+          # moving to another port when 5174 is taken.
+          ExecStart = develop "archive-browser" "npm run dev -- --port 5174 --strictPort";
           Restart = "on-failure";
           RestartSec = 3;
           KillMode = "control-group";
           TimeoutStopSec = 20;
-        };
-      };
-
-      # Restarts the backend when it has wedged (listening socket kept, nobody answering), which
-      # systemd cannot see on its own. Not PartOf the target: it must keep watching when someone
-      # stops the target by hand. No pool assert (only /home): if the pools are gone the backend is, too.
-      archive-browser-healthcheck = mkUnit {
-        description = "Restart the Archive Browser backend if it has wedged";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${scripts.archive-browser-healthcheck}/bin/archive-browser-healthcheck";
-        };
-      };
-
-      archive-embed = mkUnit {
-        description = "Archive nightly incremental — transcript import + embeddings build";
-        after = net;
-        wants = net;
-        path = archiveTools;
-        # rich.Console has no tty under systemd and falls back to 80 columns, which wraps the
-        # one-line "Done in ..., embedded N, skipped ..." summary and breaks `journalctl | grep Done`.
-        environment = uvEnv // {
-          COLUMNS = "300";
-        };
-        unitConfig = pools;
-        serviceConfig = {
-          Type = "oneshot";
-          WorkingDirectory = "${proj}/archive-browser";
-          # Two incremental, idempotent steps in order (transcript import, then embeddings); if the
-          # first fails systemd skips the second for tonight.
-          ExecStart = [
-            (develop "archive-browser" "uv run python -m backend.scanners --transcripts")
-            (develop "archive-browser" "uv run python -m backend.embeddings build")
-          ];
-          # Polite to the live backend (same box, same DB, same Ollama).
-          Nice = 15;
-          IOSchedulingClass = "best-effort";
-          IOSchedulingPriority = 7;
-          # A backlog after a big catch-up run on kaine can take many hours on the iGPU; the default
-          # 90 s would kill the oneshot mid-backlog. The build always terminates by itself.
-          TimeoutStartSec = "infinity";
-        };
-      };
-
-      archive-enrich = mkUnit {
-        description = "Archive reddit-enrich — nightly chunk of the Arctic Shift backlog";
-        after = net;
-        wants = net;
-        path = archiveTools;
-        environment = uvEnv;
-        unitConfig = pools;
-        serviceConfig = {
-          Type = "oneshot";
-          WorkingDirectory = "${proj}/archive-browser";
-          # --max-seconds chunks the run (rows commit individually, the next night resumes);
-          # --subreddits gonewildaudio holds 4,689 of the 4,695 enriched rows; --min-delay 6
-          # because 3 s drew Arctic Shift's 422 throttle, and a throttled lookup is recorded as
-          # "not found", i.e. being too fast corrupts the signal.
-          ExecStart = develop "archive-browser" (
-            "uv run python -m backend.archiver reddit-enrich"
-            + " --subreddits gonewildaudio --min-delay 6 --max-seconds 4800"
-          );
-          # Carry what the enrich found over to archive.db. The leading `-` keeps a failed sync from
-          # failing the enrich run (its rows are committed; tomorrow retries the sync).
-          ExecStartPost =
-            "-"
-            + develop "archive-browser" "uv run python -m backend.scripts.backfill_reddit_links --local --run";
-          # Backstop only (the run stops itself at 4800 s). TimeoutStartSec, not RuntimeMaxSec:
-          # systemd ignores RuntimeMaxSec for Type=oneshot.
-          TimeoutStartSec = 5700;
-        };
-      };
-
-      archive-watch = mkUnit {
-        description = "Archive watch — daily Reddit author check and auto-archive";
-        after = net;
-        wants = net;
-        path = archiveTools;
-        environment = uvEnv;
-        unitConfig = pools;
-        serviceConfig = {
-          Type = "oneshot";
-          WorkingDirectory = "${proj}/archive-browser";
-          ExecStart = develop "archive-browser" "uv run python -m backend.archiver watch-run";
         };
       };
 
@@ -556,54 +484,6 @@ in
     };
 
     timers = {
-      # The backend takes ~30 s to come up through `nix develop`; 2 min after login, then every
-      # minute. Fixed cadence: skipping while the machine slept is correct.
-      archive-browser-healthcheck = mkUnit {
-        description = "Probe the Archive Browser backend every minute";
-        wantedBy = [ "timers.target" ];
-        timerConfig = {
-          OnStartupSec = "2min";
-          OnUnitActiveSec = "1min";
-          AccuracySec = "10s";
-        };
-      };
-
-      # 06:30 (+ up to 20 min), after archive-watch (05:10 + 20 min) so freshly watched items
-      # already have rows. Persistent: transcripts and embeddings accumulate real work every day.
-      archive-embed = mkUnit {
-        description = "Nightly transcript import + embeddings build timer";
-        wantedBy = [ "timers.target" ];
-        timerConfig = {
-          OnCalendar = "*-*-* 06:30:00";
-          RandomizedDelaySec = "20m";
-          Persistent = true;
-        };
-      };
-
-      # 02:30 (+ up to 20 min): clear of archive-watch (05:10), which hits the same Arctic Shift
-      # quota; concurrent selftext searches provoke the 422 throttle. Deliberately NOT Persistent:
-      # a missed night costs nothing, and a catch-up could land inside the watch run's window.
-      archive-enrich = mkUnit {
-        description = "Nightly reddit-enrich backlog timer";
-        wantedBy = [ "timers.target" ];
-        timerConfig = {
-          OnCalendar = "*-*-* 02:30:00";
-          RandomizedDelaySec = "20m";
-          Persistent = false;
-        };
-      };
-
-      # Daily at 05:10 (+ up to 20 min, polite to the shared Arctic Shift quota).
-      archive-watch = mkUnit {
-        description = "Daily archive watch timer";
-        wantedBy = [ "timers.target" ];
-        timerConfig = {
-          OnCalendar = "*-*-* 05:10:00";
-          RandomizedDelaySec = "20m";
-          Persistent = true;
-        };
-      };
-
       # 10-minute cadence against a 15-minute silence window: worst-case detection ~25 min, versus
       # the 2.5 days the wedge of 2026-08-02 went unnoticed.
       atlas-sync-watchdog = mkUnit {

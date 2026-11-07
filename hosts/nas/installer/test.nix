@@ -368,8 +368,8 @@ let
       chown 1000:10 "$h/projects/demo-ro"
       chmod 0200 "$h/projects/demo-ro"
       echo 'echo hi' >"$h/scripts/s.sh"
-      printf '[Service]\nExecStart=/usr/bin/true\n' >"$h/.config/systemd/user/archive-browser-backend.service"
-      ln -s ../archive-browser-backend.service "$h/.config/systemd/user/default.target.wants/archive-browser-backend.service"
+      printf '[Service]\nExecStart=/usr/bin/true\n' >"$h/.config/systemd/user/atlas-sync.service"
+      ln -s ../atlas-sync.service "$h/.config/systemd/user/default.target.wants/atlas-sync.service"
       chmod 0700 "$h/.config/systemd/user"
       chown 1000:10 "$h/.config"
       echo stamp >"$h/.local/share/systemd/timers/stamp-security-watch.timer"
@@ -1030,7 +1030,7 @@ pkgs.testers.runNixOSTest {
           installed.fail("smbclient //127.0.0.1/Archive -U ingo%test-only -c ls")
           installed.succeed("! journalctl -b -t nas-smb-guard | grep -q refused")
           installed.wait_for_unit("user@1000.service")
-          src = installed.succeed("systemctl --user -M jonaa@ show -p FragmentPath --value archive-browser-backend.service").strip()
+          src = installed.succeed("systemctl --user -M jonaa@ show -p FragmentPath --value atlas-sync.service").strip()
           assert src.startswith("/etc/systemd/user/"), src  # not shadowed by UGOS's copy
           installed.wait_until_succeeds("ip -6 addr show dev lan0 scope global | grep -q '${ipv6TestPrefix}::155/'", timeout=60)
           installed.wait_for_unit("docker.service")

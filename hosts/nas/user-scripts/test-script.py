@@ -46,7 +46,7 @@ machine.wait_for_unit("multi-user.target")
 machine.wait_for_unit("user@1000.service")
 machine.wait_for_unit("user@1001.service")
 # the watchdog timers (OnStartupSec=2min / OnBootSec=5min) must not fire under our feet
-u("systemctl --user stop archive-browser-healthcheck.timer atlas-sync-watchdog.timer")
+u("systemctl --user stop atlas-sync-watchdog.timer")
 # working directories of the stand-in dev servers (a missing one is a restart loop, not a test)
 u("mkdir -p $HOME/projects/archive-browser/frontend $HOME/projects/home-briefing/frontend")
 
@@ -54,17 +54,9 @@ with subtest("every unit parses, none of the UGOS paths is left"):
     machine.fail("journalctl -b --no-pager | grep -iE 'unknown (key|section|lvalue)'")
     ugos = re.compile(r"(^|[= ])(/usr/bin/|/bin/bash)|nix/var/nix/profiles/default|\.config/systemd")
     for name in (
-        "archive-browser-backend.service",
-        "archive-browser-frontend.service",
-        "archive-browser-healthcheck.service",
-        "archive-browser-healthcheck.timer",
-        "archive-browser.target",
-        "archive-embed.service",
-        "archive-embed.timer",
-        "archive-enrich.service",
-        "archive-enrich.timer",
-        "archive-watch.service",
-        "archive-watch.timer",
+        "archive-browser-dev-backend.service",
+        "archive-browser-dev-frontend.service",
+        "archive-browser-dev.target",
         "atlas-sync.service",
         "atlas-sync-watchdog.service",
         "atlas-sync-watchdog.timer",
@@ -92,13 +84,6 @@ with subtest("enabled exactly where UGOS had it enabled"):
         if len(parts) >= 2:
             state[parts[0]] = parts[1]
     enabled = [
-        "archive-browser.target",
-        "archive-browser-backend.service",
-        "archive-browser-frontend.service",
-        "archive-browser-healthcheck.timer",
-        "archive-embed.timer",
-        "archive-enrich.timer",
-        "archive-watch.timer",
         "home-briefing.target",
         "home-briefing-backend.service",
         "home-briefing-frontend.service",
@@ -115,12 +100,12 @@ with subtest("enabled exactly where UGOS had it enabled"):
     for name in (
         "solar-gpu-waker.service",
         "solar-gpu-check.timer",
+        # production archive-browser is a system service now; the dev servers are started by hand
+        "archive-browser-dev-backend.service",
+        "archive-browser-dev-frontend.service",
+        "archive-browser-dev.target",
         "kmm-download.service",
         # oneshots started by their timers only
-        "archive-embed.service",
-        "archive-enrich.service",
-        "archive-watch.service",
-        "archive-browser-healthcheck.service",
         "atlas-sync-watchdog.service",
         "home-briefing-daily.service",
         "security-watch.service",
@@ -156,8 +141,6 @@ http.createServer((req, res) => {
     machine.wait_for_open_port(7788)
     body = machine.succeed("curl -s http://localhost:7788/")
     assert body == "ok fake-docker 1 port=7788 dockerhost=unix:///var/run/docker.sock", body
-    # start the fake backend now: the healthcheck below ignores one younger than 90 s
-    u("mkdir -p $HOME/projects/archive-browser && systemctl --user start archive-browser-backend.service")
 
 with subtest("atlas-sync: ob found in ~/.npm-global/bin, watchdog restarts it only when silent"):
     put(
@@ -189,27 +172,6 @@ done
     out = u(f"WATCHDOG_SETTLE_S=1 WATCHDOG_WINDOW=3s {watchdog}")
     assert "silent wedge, restarting atlas-sync.service" in out, out
     assert invocation("atlas-sync.service") != before
-
-with subtest("archive-browser-healthcheck leaves a healthy backend alone and restarts a wedged one"):
-    machine.wait_for_open_port(8234)
-    healthcheck = exec_path("archive-browser-healthcheck.service")
-    out = ""
-    for _ in range(30):  # it does not probe a backend younger than 90 s
-        out = u(healthcheck)
-        if "not probing yet" not in out:
-            break
-        machine.sleep(5)
-    assert out.strip() == "", out
-    before = invocation("archive-browser-backend.service")
-    u("touch $HOME/wedge")  # the fake backend keeps listening and stops answering
-    machine.sleep(2)  # it notices within 0.5 s
-    out = u(healthcheck)
-    assert "health probe failed (1/2)" in out, out
-    assert invocation("archive-browser-backend.service") == before
-    out = u(healthcheck)
-    assert "restarting archive-browser-backend.service" in out, out
-    assert "socket:" in out and "0.0.0.0:8234" in out, out  # the ss diagnostics found their tool
-    assert invocation("archive-browser-backend.service") != before
 
 with subtest("the project-script units find the tools they shell out to"):
     probe = """#!/usr/bin/env bash
@@ -244,16 +206,22 @@ with subtest("security-watch needs pool2, home-briefing does not"):
     u("systemctl --user start home-briefing-daily.service")  # only needs /home
 
 with subtest("the uv units: nix-ld era env (no forced interpreter, a CA bundle for the uv CPython), Jellyfin ffmpeg"):
-    for unit in ("archive-browser-backend", "archive-embed", "archive-enrich", "archive-watch", "home-briefing-backend", "home-briefing-daily"):
+    for unit in ("archive-browser-dev-backend", "home-briefing-backend", "home-briefing-daily"):
         env = u(f"systemctl --user show -p Environment --value {unit}.service")
         for want in ("UV_PYTHON_DOWNLOADS=never", "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt", "-python3-"):
             assert want in env, (unit, want, env)
         assert "UV_PYTHON_PREFERENCE" not in env, (unit, env)  # existing uv-managed .venvs must keep working
-    for unit in ("archive-browser-backend", "archive-embed", "archive-enrich", "archive-watch"):
+    for unit in ("archive-browser-dev-backend",):
         env = u(f"systemctl --user show -p Environment --value {unit}.service")
         assert "jellyfin-ffmpeg" in env and "ffmpeg-headless" not in env, (unit, env)
     # the uv CPython looks for /etc/ssl/cert.pem, which NixOS does not have by itself
     machine.succeed("test -s /etc/ssl/cert.pem")
     assert machine.succeed("readlink -f /etc/ssl/cert.pem").strip().endswith(".crt"), "cert.pem should end up at the CA bundle"
-    watch = u("systemctl --user cat archive-watch.service")
-    assert "/bin/nix develop %h/projects/archive-browser --command uv run python -m backend.archiver watch-run" in watch, watch
+    be = u("systemctl --user cat archive-browser-dev-backend.service")
+    assert "/bin/nix develop %h/projects/archive-browser --command uv run uvicorn backend.main:app --reload --reload-dir backend --host 0.0.0.0 --port 8235 --timeout-graceful-shutdown 5" in be, be
+    assert "ARCHIVE_DB_PATH=/volume2/tmp/archive-browser-dev/archive.db" in be and "ExecStartPre=" in be, be
+    assert "ARCHIVE_THUMB_DIR=/volume2/docker/archive-browser/thumbs" in be, be
+    fe = u("systemctl --user cat archive-browser-dev-frontend.service")
+    assert "npm run dev -- --port 5174 --strictPort" in fe and "VITE_API_TARGET=http://localhost:8235" in fe, fe
+    for text in (be, fe):
+        assert "WantedBy" not in text, text  # started by hand, never at login
