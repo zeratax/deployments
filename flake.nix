@@ -29,6 +29,11 @@
     # and dotfiles is pulled in transitively; dotfiles stays independently usable.
     dotfiles.url = "github:zeratax/dotfiles";
 
+    # archive-browser: its flake provides the package + nixosModules.default (services.archive-browser,
+    # used by hosts/nas). PRIVATE repo, hence ssh. Deliberately keeps its OWN nixpkgs lock (it is tested
+    # against that one); do not add `follows`.
+    archive-browser.url = "git+ssh://git@github.com/zeratax/archive-browser";
+
     # ── surface desktop inputs (migrated from the old nixos-config flake) ──
     niri = {
       url = "github:sodiboo/niri-flake";
