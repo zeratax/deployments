@@ -325,9 +325,6 @@ in
     # holds them, so it never re-arms the timer and md1 would stay down. An initrd config
     # that assembles nothing leaves all of it, timer included, to stage 2.
     boot.initrd.systemd.contents."/etc/mdadm.conf".text = lib.mkForce "AUTO -all\n";
-    boot.initrd.extraFiles."/etc/mdadm.conf".source = lib.mkForce (
-      pkgs.writeText "initrd-mdadm.conf" "AUTO -all\n"
-    );
     # ... but the md driver must be there for stage 2's udev coldplug: nothing else loads
     # md_mod once the initrd stops assembling (`mdadm -I` does not), and loading it from
     # stage 2's modules-load would race the coldplug. Modules survive the switch-root.
