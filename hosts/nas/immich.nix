@@ -1,0 +1,87 @@
+# nas: Immich as the native module (STAGE-B row 10). Not imported from ./default.nix yet: the
+# cutover imports it, runbook and rehearsal results in ./IMMICH-CUTOVER.md.
+#
+# Everything that decides whether the restored database keeps working lives here:
+# - mediaLocation "/data" + BindPaths: the DB stores /data/... paths (originals, thumbnails,
+#   encoded video, person thumbnails) and system_metadata.MediaLocation is "/data". The unit sees
+#   exactly that, so no path rewrite and no tmpfiles `e` rule on the real library (the module
+#   applies `e <mediaLocation> user group 0700`, which on /volume1/Media/Photos would take SMB's
+#   access away at every activation).
+# - Dedicated `immich` user: never jonaa, which SMB's forced user would give write access to the
+#   library. The tree is immich-owned, modes as today (0755/0644, readable over SMB, not writable).
+#   UMask 0022 keeps new files like that; the module's 0077 would hide new uploads from SMB.
+#   storage.nix drops Photos from its root rules whenever services.immich is enabled, so importing
+#   this module is what hands the Photos root to immich: see the runbook.
+# - Postgres, redis and database auth come from the module (unix sockets, peer auth), no secrets.
+#
+# The module is enabled with immich-server held back by a stamp file: a first start on an empty
+# database would run the migrations and create the schema the restore then collides with.
+{ config, lib, ... }:
+let
+  mediaSource = "/volume1/Media/Photos";
+  # Written by the cutover after the restore, see ./IMMICH-CUTOVER.md. Inside the postgres data
+  # dir on purpose: /var/lib/immich does not exist while this condition holds the unit back
+  # (StateDirectory= only runs on a start), and a stamp next to the database is gone with it, so a
+  # new, empty postgres major can never inherit a stamp from the old one.
+  restoredStamp = "${config.services.postgresql.dataDir}/.immich-db-restored";
+  poolMount = "volume1.mount";
+in
+{
+  imports = [ ./notify.nix ];
+
+  # Pinned: the files on the pool are owned by these ids (users.nix: the ids are load-bearing).
+  # Not in users.nix' map: its assertions would fail on every VM that does not import this module.
+  # Clear of the container ids it reserves (70, 999, 2000, 2999), btrbk's 990 and the allocator.
+  users.users.immich.uid = 1100;
+  users.groups.immich.gid = 1100;
+
+  # A nixpkgs bump must not silently upgrade Immich, the postgres major or VectorChord: each
+  # migrates the database on the next start. Dump first, then bump this deliberately.
+  assertions = [
+    {
+      assertion =
+        config.services.immich.package.version == "3.3.6"
+        && config.services.postgresql.package.psqlSchema == "18"
+        && config.services.postgresql.package.pkgs.vectorchord.version == "1.1.1";
+      message = "Immich/postgres/vchord changed: dump first, then bump this deliberately (services/immich.md).";
+    }
+  ];
+
+  services.immich = {
+    enable = true;
+    # 2283 stays as today: published to the LAN and reached by Traefik through the docker gateway.
+    # network.nix lets the docker bridges in, the Fritz!Box forwards only 80/443.
+    # "": all interfaces including IPv6, as the docker-proxy has it today.
+    host = "";
+    port = 2283;
+    openFirewall = true;
+    mediaLocation = "/data";
+    # Reaches the module's commonServiceConfig, so both units (server + ML) get it.
+    accelerationDevices = [ "/dev/dri/renderD128" ];
+    environment.TZ = config.time.timeZone;
+    # null: admin settings stay in the DB (system_metadata), as with the containers.
+    settings = null;
+  };
+
+  systemd.services.immich-server = {
+    # Jona hears about a crash loop or a start refused because the pool is down.
+    onFailure = [ config.nas.notify.onFailure ];
+    after = [
+      poolMount
+      "nas-roots-volume1.service"
+    ];
+    requisite = [ poolMount ];
+    unitConfig = {
+      ConditionPathExists = restoredStamp;
+      AssertPathIsMountPoint = "/volume1";
+    };
+    serviceConfig = {
+      BindPaths = [ "${mediaSource}:/data" ];
+      # QSV: renderD128 is 0666 on this box today, the group keeps it working if that tightens.
+      SupplementaryGroups = [ "render" ];
+      UMask = lib.mkForce "0022";
+    };
+  };
+
+  systemd.services.immich-machine-learning.serviceConfig.SupplementaryGroups = [ "render" ];
+}

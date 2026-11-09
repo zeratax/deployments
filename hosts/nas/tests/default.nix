@@ -21,6 +21,8 @@
   # archive-browser's NixOS module: backend, caddy UI + proxy + SPA fallback, nothing on 80/443,
   # timers, oneshots and the healthcheck restarting a SIGSTOPped backend.
   archive-browser = import ./archive-browser.nix { inherit pkgs inputs; };
+  # Immich native (STAGE-B row 10): module, /data bind, hold-back stamp, postgres 18 + VectorChord.
+  immich = import ./immich.nix { inherit pkgs inputs; };
   # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on
   # RAM COW overlays, NIC naming, watchdog arming, dead-man and thermal-guard reboots.
   dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };

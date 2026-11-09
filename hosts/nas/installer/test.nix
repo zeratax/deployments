@@ -881,7 +881,8 @@ pkgs.testers.runNixOSTest {
           for share in ["Archive", "Games", "Media", "Paperless", "Projects", "Resources", "Unsorted", "personal_folder"]:
               assert f"nas-smb-guard accepts {share}" in txt, share
           assert "refuses" not in txt, txt
-          for p in ["/volume1/Media", "/volume1/Media/Shows", "/volume1/Media/Photos", "/volume2/Unsorted"]:
+          # Photos: jonaa:admin 0770 here; with immich.nix imported it is immich:admin 0750 (not checked)
+          for p in ["/volume1/Media", "/volume1/Media/Shows"${lib.optionalString (!testTarget.config.services.immich.enable) ", \"/volume1/Media/Photos\""}, "/volume2/Unsorted"]:
               nas.succeed(f"test \"$(stat -c '%a %U:%G' {p})\" = '770 jonaa:admin'")
           nas.succeed("setpriv --reuid=1000 --regid=10 --groups=10,100,133,1000 ls '/volume1/Media/Shows/Show A' >&2")
           nas.succeed("test \"$(stat -c %U '/volume1/Media/Anime/Series B')\" = jonaa")  # normalized

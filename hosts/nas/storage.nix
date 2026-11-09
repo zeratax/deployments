@@ -111,10 +111,13 @@ let
   ];
   # The Media libraries themselves are jonaa:admin but mode 000 on disk (UGACL granted access;
   # OWNERSHIP.md, "Not fixable by chown"), so the arr stack (uid 1000, Media is its /data) and
-  # SMB (forced jonaa:admin) could not enter them. Photos too: Immich runs as root and does not
-  # care, and 0770 keeps it browsable over SMB like the rest. Same `z` treatment as the share
+  # SMB (forced jonaa:admin) could not enter them. Photos too: the Immich containers run as root and do
+  # not care, and 0770 keeps it browsable over SMB like the rest. Same `z` treatment as the share
   # roots: non-recursive, only paths that exist, applied whenever /volume1 is mounted.
-  mediaLibraries = map (l: "/volume1/Media/${l}") [
+  # Exception: with the native Immich (immich.nix, services.immich.enable) the Photos root belongs
+  # to immich:admin 0750 (IMMICH-CUTOVER.md); a `z` here would reset it to jonaa:admin 0770 at every
+  # mount and lock immich out. Importing immich.nix is what drops it, so the two land together.
+  mediaLibraries = map (l: "/volume1/Media/${l}") (lib.filter (l: !(l == "Photos" && config.services.immich.enable)) [
     "Anime"
     "Books"
     "Filme"
@@ -124,7 +127,7 @@ let
     "Sendungen"
     "Shows"
     "unsorted"
-  ];
+  ]);
   rootMode = mode: user: group: { z = { inherit mode user group; }; };
   rootsSettings =
     lib.genAttrs shareRoots (_: rootMode "0770" "jonaa" "admin")

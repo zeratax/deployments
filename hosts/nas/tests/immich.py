@@ -1,0 +1,78 @@
+# Same order as the cutover: module on, immich-server held back, tree prepared, then started.
+photos = "/volume1/Media/Photos"
+stamp = "/var/lib/postgresql/18/.immich-db-restored"
+folders = "upload library thumbs encoded-video profile backups".split()
+
+machine.wait_for_unit("multi-user.target")
+machine.wait_for_unit("postgresql.target")
+machine.wait_for_unit("immich-machine-learning.service")
+
+with subtest("immich-server does not touch the empty database without the stamp"):
+    machine.fail("systemctl is-active immich-server")
+    assert machine.succeed("systemctl show -p ConditionResult --value immich-server").strip() == "no"
+    assert machine.succeed("sudo -u postgres psql -d immich -Atc \"select to_regclass('public.asset')\"").strip() == ""
+
+with subtest("postgres 18 with the extensions the module promises, set up before any app start"):
+    assert "PostgreSQL 18." in machine.succeed("sudo -u postgres psql -Atc 'select version()'")
+    exts = machine.succeed("sudo -u postgres psql -d immich -Atc 'select extname from pg_extension'").split()
+    for ext in ["vector", "vchord", "cube", "earthdistance", "pg_trgm", "unaccent", "uuid-ossp"]:
+        assert ext in exts, ext
+
+with subtest("the tree as it is on the NAS, root-owned; the cutover's chown"):
+    machine.succeed(
+        f"mkdir -p {photos}/old",
+        f"echo old > {photos}/old/file",
+        f"chown -R root:root {photos}/old",
+        f"chown jonaa:admin {photos} && chmod 0770 {photos}",
+        f"find {photos} -mindepth 1 -xdev ! -user immich -exec chown -h immich:immich {{}} +",
+        f"chown immich:admin {photos} && chmod 0750 {photos}",
+    )
+
+with subtest("starts once the stamp exists: fresh migrations, /data in its own namespace"):
+    # /var/lib/immich does not exist yet (StateDirectory= only runs on a start): the stamp must not
+    # live there. It sits in the postgres data dir, like the cutover creates it.
+    machine.fail("test -e /var/lib/immich")
+    machine.succeed(
+        f"install -o postgres -g postgres -m 640 /dev/null {stamp}",
+        "systemctl start immich-server",
+    )
+    machine.wait_for_open_port(2283, timeout=300)
+    machine.wait_until_succeeds("curl -sf http://localhost:2283/api/server/ping | grep -q pong", timeout=300)
+    location = machine.succeed(
+        "sudo -u postgres psql -d immich -Atc \"select value->>'location' from system_metadata where key='MediaLocation'\""
+    ).strip()
+    assert location == "/data", location
+    pid = machine.succeed("systemctl show -p MainPID --value immich-server").strip()
+    assert machine.succeed(f"nsenter -t {pid} -m stat -c %d:%i /data").strip() == machine.succeed(
+        f"stat -c %d:%i {photos}"
+    ).strip()
+
+with subtest("the mount checks wrote their files through /data, immich-owned, SMB can read them"):
+    for folder in folders:
+        machine.succeed(f"test -f {photos}/{folder}/.immich")
+        owner, mode = machine.succeed(f"stat -c '%U %a' {photos}/{folder}/.immich").split()
+        assert owner == "immich" and mode == "644", f"{folder}: {owner} {mode}"
+    # jonaa:admin (Samba's forced user) reads through group admin on the root
+    machine.succeed(f"sudo -u jonaa cat {photos}/old/file")
+    machine.fail(f"sudo -u jonaa sh -c 'echo x >> {photos}/old/file'")
+
+with subtest("the vector indexes exist and nearest-neighbour queries go through them"):
+    plan = machine.succeed(
+        """sudo -u postgres psql -d immich -At <<'SQL'
+set enable_seqscan = off;
+set vchordrq.probes = '1';
+explain select "assetId" from smart_search order by embedding <=> ('[' || array_to_string(array_fill(0.1::float4, array[512]), ',') || ']')::vector limit 1;
+SQL"""
+    )
+    print(plan)
+    assert "clip_index" in plan, plan
+    for index in ["clip_index", "face_index"]:
+        machine.succeed(f"sudo -u postgres psql -d immich -Atc \"select indexdef from pg_indexes where indexname='{index}'\" | grep -q vchordrq")
+
+with subtest("nothing for immich listens on anything but 2283 outside loopback"):
+    # host = "": one dual-stack socket, IPv4 and IPv6 as the docker-proxy has it today
+    machine.succeed("ss -tln | grep -qE '(\\*|\\[::\\]):2283'")
+    machine.succeed("curl -sf http://127.0.0.1:2283/api/server/ping | grep -q pong")
+    machine.succeed("curl -sf http://[::1]:2283/api/server/ping | grep -q pong")
+    machine.fail("ss -tln | grep -E '[ :]3003 ' | grep -vE '127.0.0.1|\\[::1\\]'")
+    machine.fail("ss -tln | grep -E ':(5432|6379) ' | grep -vE '127.0.0.1|\\[::1\\]'")
