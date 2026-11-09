@@ -65,8 +65,34 @@ else
 fi
 
 mkdir -p "$DUMPS"
-dump(){ echo "-- dump $1"; docker exec "$2" pg_dumpall -U "$3" > "$DUMPS/$1.sql" && echo "   ok" || echo "   WARN: $1 failed"; }
-dump immich immich_postgres postgres
+# NixOS: a dump is written to a tmp file and replaces the previous one only if the command
+# succeeded AND wrote something. The UGOS `docker exec ... > file` truncated the old dump to 0
+# bytes whenever the command failed, and restic then snapshotted the empty file as if all was well.
+# A failed dump keeps the previous one (stale, but a real dump) and returns 1.
+dump_cmd(){
+  local name=$1 out tmp; shift
+  out="$DUMPS/$name.sql"; tmp="$out.tmp"
+  echo "-- dump $name"
+  if "$@" >"$tmp" && [ -s "$tmp" ]; then mv -f "$tmp" "$out"; echo "   ok"; return 0; fi
+  rm -f "$tmp"; echo "   WARN: $name failed (the previous dump, if any, is kept)"; return 1
+}
+dump(){ dump_cmd "$1" docker exec "$2" pg_dumpall -U "$3"; }
+
+# NixOS: Immich is a restore target, so this dump is the one that must not fail quietly. While the
+# immich_postgres container runs it is the source (before the cutover, and after a rollback); once
+# the containers are stopped the native postgres is (IMMICH-CUTOVER.md), but only if it holds the
+# restored database: the empty one the module sets up would otherwise be dumped over the real
+# dump. A failure here makes the whole run "failed" (see the status block below).
+immich_dump_failed=0
+if [ "$(docker inspect -f '{{.State.Running}}' immich_postgres 2>/dev/null)" = true ]; then
+  dump immich immich_postgres postgres || immich_dump_failed=1
+elif [ "$(runuser -u postgres -- psql -d immich -Atc "select to_regclass('public.asset')" 2>/dev/null || true)" = asset ]; then
+  dump_cmd immich runuser -u postgres -- pg_dumpall || immich_dump_failed=1
+else
+  echo "-- dump immich"
+  echo "   WARN: immich failed: no running immich_postgres container and no restored native database"
+  immich_dump_failed=1
+fi
 dump paperless paperless-db paperless
 dump jellystat jellystat-db jellystat
 
@@ -170,6 +196,15 @@ elif [ "$fr" != 0 ] || [ "$ck" != 0 ]; then
 elif [ "$rc" = 3 ]; then
   echo "NOTE: backup rc=3 — some source files unreadable, snapshot still created (treated as success)."
   note="some source files unreadable (rc=3; main=$rc_main, irreplaceable=$rc_irr); snapshot still created"
+fi
+
+# NixOS: a failed Immich dump fails the run, whatever restic said: the snapshot exists but does not
+# hold a fresh copy of the one database that cannot be rebuilt from the pools.
+if [ "$immich_dump_failed" = 1 ]; then
+  echo "WARN: immich dump FAILED, marking the run failed"
+  status=failed
+  note="${note:+$note; }immich database dump failed (the previous immich.sql was kept)"
+  remedy="${remedy:+$remedy; }check 'docker ps' and 'journalctl -u postgresql', then run restic-backup again."
 fi
 
 # World-readable status.json for the home-briefing dashboard. The restic dir is root-only,

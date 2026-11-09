@@ -24,6 +24,8 @@ let
   scripts = import ./scripts.nix {
     inherit pkgs;
     docker = config.virtualisation.docker.package;
+    # The native server's own package once it exists (immich.nix); until then any client, unused.
+    postgresql = if config.services.postgresql.enable then config.services.postgresql.package else pkgs.postgresql;
     systemd = config.systemd.package;
     notify = config.nas.notify.command;
   };

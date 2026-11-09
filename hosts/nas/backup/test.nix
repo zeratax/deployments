@@ -12,13 +12,25 @@
   inputs, # sops-nix, for notify.nix (tests/fake-ha.nix)
 }:
 let
-  # backup.sh only runs `docker exec <container> pg_dumpall -U <user>`. jellystat-db is "missing" on
-  # purpose: a failed dump has to stay a warning.
+  # backup.sh runs `docker exec <container> pg_dumpall -U <user>` and asks `docker inspect` whether
+  # immich_postgres runs. jellystat-db is "missing" on purpose: a failed dump has to stay a warning.
+  # The flag files switch the Immich container: running (inspect says true), broken (exec fails
+  # after printing a partial dump, as a crashed pg_dumpall would).
   fakeDocker = pkgs.writeShellScriptBin "docker" ''
-    [ "$1" = exec ] || { echo "fake docker: unsupported: $*" >&2; exit 2; }
-    case "$2" in
-      immich_postgres | paperless-db) echo "-- fake pg_dumpall of $2 (user $5)" ;;
-      *) echo "Error: No such container: $2" >&2; exit 1 ;;
+    case "$1" in
+      inspect)
+        if [ -e /run/fake-immich-running ]; then echo true; else echo false; fi ;;
+      exec)
+        case "$2" in
+          immich_postgres)
+            if [ -e /run/fake-immich-broken ]; then
+              echo "-- partial dump"; echo "pg_dumpall: error: connection lost" >&2; exit 1
+            fi
+            echo "-- fake pg_dumpall of $2 (user $5)" ;;
+          paperless-db) echo "-- fake pg_dumpall of $2 (user $5)" ;;
+          *) echo "Error: No such container: $2" >&2; exit 1 ;;
+        esac ;;
+      *) echo "fake docker: unsupported: $*" >&2; exit 2 ;;
     esac
   '';
 in
@@ -34,6 +46,13 @@ pkgs.testers.runNixOSTest {
       ];
 
       virtualisation.docker.package = fakeDocker; # not enabled: only the CLI the script picks up
+
+      # The native Immich postgres of the cutover: an empty "immich" database, the restored one
+      # (a table named asset) is created by the test.
+      services.postgresql = {
+        enable = true;
+        ensureDatabases = [ "immich" ];
+      };
       virtualisation.emptyDiskImages = [ 512 ]; # /dev/vdb = the "USB disk"
 
       # The pools are fstab mounts like on the NAS (volume1.mount, volume2.mount: what the units

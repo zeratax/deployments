@@ -227,6 +227,7 @@ with subtest("fake NAS layout on mounted pools"):
         EOF
         echo secret-material > /volume2/docker/restic/hetzner_ed25519
         echo compose > /volume2/docker/immich/compose.yml
+        touch /run/fake-immich-running  # the immich_postgres container runs (docker path of the dump)
         python3 - <<'EOF'
         import sqlite3
         c = sqlite3.connect("/volume2/docker/archive-browser/archive.db")
@@ -322,6 +323,7 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
     assert "fake pg_dumpall of immich_postgres (user postgres)" in machine.succeed(f"cat {dumps}/immich.sql")
     assert "fake pg_dumpall of paperless-db (user paperless)" in machine.succeed(f"cat {dumps}/paperless.sql")
     machine.succeed(f"grep -q 'WARN: jellystat failed' {LOG}")  # a failed dump is only a warning
+    assert "-- dump immich\n   ok" in machine.succeed(f"cat {LOG}"), "the docker path took the immich dump"
     rows = machine.succeed(
         f"python3 -c \"import sqlite3; print(sqlite3.connect('{dumps}/archive-browser.db')"
         ".execute('select count(*) from items').fetchone()[0])\""
@@ -699,6 +701,45 @@ with subtest("a missing source is rc=3: a warning, still success"):
     assert st["backup_rc"] == 3 and st["result"] == "success", st
     assert "unreadable" in st["note"], st
 
+with subtest("immich dump after the cutover: no container, native postgres, not yet restored"):
+    dump = "/volume2/docker/restic/dumps/immich.sql"
+    docker_dump = machine.succeed(f"cat {dump}")
+    assert "fake pg_dumpall of immich_postgres" in docker_dump, docker_dump
+    machine.succeed("rm -f /run/fake-immich-running")  # containers stopped (restart=no)
+    # The module's empty database has no asset table: dumping it would replace the real dump.
+    machine.fail("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "failed" and "immich database dump failed" in st["note"], st
+    assert st["backup_rc"] in (0, 3), st  # restic itself was fine, the dump is what failed
+    assert machine.succeed(f"cat {dump}") == docker_dump  # never truncated
+    machine.fail(f"ls {dump}.tmp")
+    machine.succeed(f"grep -q 'WARN: immich failed: no running immich_postgres container' {LOG}")
+    wait_pushed(FAILED, 2)
+
+with subtest("immich dump with the restored native database (runuser pg_dumpall)"):
+    machine.wait_for_unit("postgresql.target")
+    machine.succeed("sudo -u postgres psql -d immich -c 'create table asset (id int); insert into asset values (42)'")
+    machine.succeed("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "success", st
+    native = machine.succeed(f"cat {dump}")
+    assert "CREATE TABLE public.asset" in native and "42" in native, native
+    assert "fake pg_dumpall" not in native, native
+    assert "-- dump immich\n   ok" in machine.succeed(f"cat {LOG}")
+    machine.fail(f"ls {dump}.tmp")
+
+with subtest("a failing immich dump keeps the previous dump and fails the run"):
+    machine.succeed("touch /run/fake-immich-running /run/fake-immich-broken")
+    machine.fail("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "failed" and "immich database dump failed" in st["note"], st
+    assert machine.succeed(f"cat {dump}") == native  # a failed dump did not truncate or replace it
+    machine.fail(f"ls {dump}.tmp")
+    wait_pushed(FAILED, 3)
+    machine.succeed("rm -f /run/fake-immich-running /run/fake-immich-broken")
+    machine.succeed("systemctl start " + UNIT)  # and it recovers
+    assert status()["result"] == "success", status()
+
 with subtest("a failed group fails the run"):
     machine.succeed("rm -rf /volume1/Projects /volume1/Archive /volume1/Resources")
     machine.fail("systemctl start " + UNIT)
@@ -706,7 +747,7 @@ with subtest("a failed group fails the run"):
     assert st["backup_main_rc"] == 0 and st["backup_irreplaceable_rc"] == 1, st
     assert st["backup_rc"] == 1 and st["result"] == "failed", st
     assert "irreplaceable=1" in st["note"], st
-    wait_pushed(FAILED, 2)
+    wait_pushed(FAILED, 4)
 
 print(machine.succeed(f"cat {LOG}"))  # the whole story of this test, for the build log
 print(machine.succeed(f"cat {OFFSITE_LOG}"))
@@ -723,7 +764,7 @@ with subtest("an unmounted pool1 blocks the nightly run without being mounted fo
     # Pushed too, as a refusal: the unit is still "failed" from the subtest above, but the newest
     # job result in the journal (dependency) is what nas-notify-failed goes by.
     wait_pushed(REFUSED, 2)
-    assert ha_titles().count(FAILED) == 2, ha_titles()
+    assert ha_titles().count(FAILED) == 4, ha_titles()
     # the direct upload reads its trees on pool1: refused as well, without mounting it
     out = machine.fail(f"systemctl start {DIRECT_UNIT} 2>&1")
     assert "dependency" in out.lower(), out
