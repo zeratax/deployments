@@ -4,8 +4,8 @@
   pkgs,
   # CLI used for `docker exec ... pg_dumpall`. default.nix passes the daemon's own package.
   docker,
-  # pg_dumpall/psql of the native Immich database (default.nix passes the server's own package: the
-  # dump client must not be older than the server).
+  # pg_dumpall/pg_dump/psql of the native Immich and Paperless databases (default.nix passes the
+  # server's own package: the dump client must not be older than the server).
   postgresql,
   systemd ? pkgs.systemd,
   # `nas-notify <title> <message>` (config.nas.notify.command): pushes a warning that does not
@@ -45,7 +45,7 @@ in
       systemd # systemctl is-active restic-offsite.service
       pkgs.python3 # sqlite3 .backup() of archive.db + status.json (stdlib only)
       docker
-      postgresql # pg_dumpall, psql: the native Immich dump (runuser is in util-linux)
+      postgresql # pg_dumpall, pg_dump, psql: the native Immich and Paperless dumps (runuser: util-linux)
     ];
     # The exclude list lives in the repo now; /volume2/docker/restic/exclude.txt is no longer read.
     runtimeEnv.EXCLUDE_FILE = "${./exclude.txt}";

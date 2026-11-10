@@ -12,22 +12,22 @@
   inputs, # sops-nix, for notify.nix (tests/fake-ha.nix)
 }:
 let
-  # backup.sh runs `docker exec <container> pg_dumpall -U <user>` and asks `docker inspect` whether
-  # immich_postgres runs. jellystat-db is "missing" on purpose: a failed dump has to stay a warning.
-  # The flag files switch the Immich container: running (inspect says true), broken (exec fails
-  # after printing a partial dump, as a crashed pg_dumpall would).
+  # backup.sh runs `docker exec <container> pg_dumpall -U <user>` and asks `docker inspect -f ...
+  # <container>` whether immich_postgres / paperless-db run. jellystat-db is "missing" on purpose: a
+  # failed dump has to stay a warning. Flag files per container (immich, paperless): running (inspect
+  # says true), broken (exec fails after printing a partial dump, as a crashed pg_dumpall would).
   fakeDocker = pkgs.writeShellScriptBin "docker" ''
+    flag() { case "$1" in immich_postgres) echo immich ;; paperless-db) echo paperless ;; *) echo none ;; esac; }
     case "$1" in
       inspect)
-        if [ -e /run/fake-immich-running ]; then echo true; else echo false; fi ;;
+        if [ -e "/run/fake-$(flag "$4")-running" ]; then echo true; else echo false; fi ;;
       exec)
         case "$2" in
-          immich_postgres)
-            if [ -e /run/fake-immich-broken ]; then
+          immich_postgres|paperless-db)
+            if [ -e "/run/fake-$(flag "$2")-broken" ]; then
               echo "-- partial dump"; echo "pg_dumpall: error: connection lost" >&2; exit 1
             fi
             echo "-- fake pg_dumpall of $2 (user $5)" ;;
-          paperless-db) echo "-- fake pg_dumpall of $2 (user $5)" ;;
           *) echo "Error: No such container: $2" >&2; exit 1 ;;
         esac ;;
       *) echo "fake docker: unsupported: $*" >&2; exit 2 ;;
@@ -47,11 +47,14 @@ pkgs.testers.runNixOSTest {
 
       virtualisation.docker.package = fakeDocker; # not enabled: only the CLI the script picks up
 
-      # The native Immich postgres of the cutover: an empty "immich" database, the restored one
-      # (a table named asset) is created by the test.
+      # The native postgres of the cutovers: empty "immich" and "paperless" databases, the restored
+      # ones (a table named asset, documents_document with a row) are created by the test.
       services.postgresql = {
         enable = true;
-        ensureDatabases = [ "immich" ];
+        ensureDatabases = [
+          "immich"
+          "paperless"
+        ];
       };
       virtualisation.emptyDiskImages = [ 512 ]; # /dev/vdb = the "USB disk"
 

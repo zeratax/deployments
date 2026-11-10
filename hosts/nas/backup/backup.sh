@@ -86,14 +86,29 @@ dump(){ dump_cmd "$1" docker exec "$2" pg_dumpall -U "$3"; }
 immich_dump_failed=0
 if [ "$(docker inspect -f '{{.State.Running}}' immich_postgres 2>/dev/null)" = true ]; then
   dump immich immich_postgres postgres || immich_dump_failed=1
-elif [ "$(runuser -u postgres -- psql -d immich -Atc "select to_regclass('public.asset')" 2>/dev/null || true)" = asset ]; then
-  dump_cmd immich runuser -u postgres -- pg_dumpall || immich_dump_failed=1
+elif [ "$(runuser -u postgres -- psql -h /run/postgresql -d immich -Atc "select to_regclass('public.asset')" 2>/dev/null || true)" = asset ]; then
+  # Without paperless: that database has its own dump (below), so immich.sql holds no paperless
+  # data and a paperless failure is not blamed on Immich.
+  dump_cmd immich runuser -u postgres -- pg_dumpall -h /run/postgresql --exclude-database=paperless || immich_dump_failed=1
 else
   echo "-- dump immich"
   echo "   WARN: immich failed: no running immich_postgres container and no restored native database"
   immich_dump_failed=1
 fi
-dump paperless paperless-db paperless
+# NixOS: Paperless the same way (PAPERLESS-CUTOVER.md). Its database is the only index of
+# /volume1/Paperless/media (titles, tags, owners, which file is which document), so a failed dump
+# fails the run too. The native one counts as restored only with documents in it: the module's
+# fresh database (or one a premature start migrated) has the table, but no rows.
+paperless_dump_failed=0
+if [ "$(docker inspect -f '{{.State.Running}}' paperless-db 2>/dev/null)" = true ]; then
+  dump paperless paperless-db paperless || paperless_dump_failed=1
+elif [ "$(runuser -u postgres -- psql -h /run/postgresql -d paperless -Atc "select count(*) > 0 from documents_document" 2>/dev/null || true)" = t ]; then
+  dump_cmd paperless runuser -u postgres -- pg_dump -h /run/postgresql --create paperless || paperless_dump_failed=1
+else
+  echo "-- dump paperless"
+  echo "   WARN: paperless failed: no running paperless-db container and no restored native database"
+  paperless_dump_failed=1
+fi
 dump jellystat jellystat-db jellystat
 
 echo "-- dump archive-browser (sqlite)"
@@ -199,11 +214,18 @@ elif [ "$rc" = 3 ]; then
 fi
 
 # NixOS: a failed Immich dump fails the run, whatever restic said: the snapshot exists but does not
-# hold a fresh copy of the one database that cannot be rebuilt from the pools.
+# hold a fresh copy of the one database that cannot be rebuilt from the pools. (Paperless below.)
 if [ "$immich_dump_failed" = 1 ]; then
   echo "WARN: immich dump FAILED, marking the run failed"
   status=failed
   note="${note:+$note; }immich database dump failed (the previous immich.sql was kept)"
+  remedy="${remedy:+$remedy; }check 'docker ps' and 'journalctl -u postgresql', then run restic-backup again."
+fi
+
+if [ "$paperless_dump_failed" = 1 ]; then
+  echo "WARN: paperless dump FAILED, marking the run failed"
+  status=failed
+  note="${note:+$note; }paperless database dump failed (the previous paperless.sql was kept)"
   remedy="${remedy:+$remedy; }check 'docker ps' and 'journalctl -u postgresql', then run restic-backup again."
 fi
 

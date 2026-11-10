@@ -228,6 +228,7 @@ with subtest("fake NAS layout on mounted pools"):
         echo secret-material > /volume2/docker/restic/hetzner_ed25519
         echo compose > /volume2/docker/immich/compose.yml
         touch /run/fake-immich-running  # the immich_postgres container runs (docker path of the dump)
+        touch /run/fake-paperless-running  # and paperless-db
         python3 - <<'EOF'
         import sqlite3
         c = sqlite3.connect("/volume2/docker/archive-browser/archive.db")
@@ -719,12 +720,16 @@ with subtest("immich dump after the cutover: no container, native postgres, not 
 with subtest("immich dump with the restored native database (runuser pg_dumpall)"):
     machine.wait_for_unit("postgresql.target")
     machine.succeed("sudo -u postgres psql -d immich -c 'create table asset (id int); insert into asset values (42)'")
+    machine.succeed("sudo -u postgres psql -d paperless -c 'create table paperless_marker (id int); insert into paperless_marker values (31415)'")
     machine.succeed("systemctl start " + UNIT)
     st = status()
     assert st["result"] == "success", st
     native = machine.succeed(f"cat {dump}")
     assert "CREATE TABLE public.asset" in native and "42" in native, native
     assert "fake pg_dumpall" not in native, native
+    # the shared cluster's dump leaves the paperless database out
+    assert "paperless_marker" not in native and "31415" not in native, native
+    assert "CREATE DATABASE paperless" not in native, native
     assert "-- dump immich\n   ok" in machine.succeed(f"cat {LOG}")
     machine.fail(f"ls {dump}.tmp")
 
@@ -740,6 +745,51 @@ with subtest("a failing immich dump keeps the previous dump and fails the run"):
     machine.succeed("systemctl start " + UNIT)  # and it recovers
     assert status()["result"] == "success", status()
 
+with subtest("paperless dump after the cutover: no container, native database not restored"):
+    dump = "/volume2/docker/restic/dumps/paperless.sql"
+    docker_dump = machine.succeed(f"cat {dump}")
+    assert "fake pg_dumpall of paperless-db (user paperless)" in docker_dump, docker_dump
+    machine.succeed("rm -f /run/fake-paperless-running")  # container stopped (restart=no)
+    # the module's empty database: no documents_document at all
+    machine.fail("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "failed" and "paperless database dump failed" in st["note"], st
+    assert "immich" not in st["note"], st  # immich is fine (native, restored)
+    assert machine.succeed(f"cat {dump}") == docker_dump  # never truncated
+    machine.fail(f"ls {dump}.tmp")
+    machine.succeed(f"grep -q 'WARN: paperless failed: no running paperless-db container' {LOG}")
+    wait_pushed(FAILED, 4)
+    # migrated but empty (a start before the restore): still not the database worth a backup
+    machine.succeed("sudo -u postgres psql -d paperless -c 'create table documents_document (id int)'")
+    machine.fail("systemctl start " + UNIT)
+    assert "paperless database dump failed" in status()["note"], status()
+    assert machine.succeed(f"cat {dump}") == docker_dump
+    wait_pushed(FAILED, 5)
+
+with subtest("paperless dump with the restored native database (runuser pg_dump --create)"):
+    machine.succeed("sudo -u postgres psql -d paperless -c 'insert into documents_document values (157)'")
+    machine.succeed("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "success", st
+    native = machine.succeed(f"cat {dump}")
+    assert "CREATE DATABASE paperless" in native and "CREATE TABLE public.documents_document" in native, native
+    assert "157" in native and "fake pg_dumpall" not in native, native
+    assert "CREATE TABLE public.asset" not in native, "only the paperless database, not the cluster"
+    machine.fail(f"ls {dump}.tmp")
+
+with subtest("a failing paperless dump (container back, rollback) keeps the previous dump and fails the run"):
+    machine.succeed("touch /run/fake-paperless-running /run/fake-paperless-broken")
+    machine.fail("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "failed" and "paperless database dump failed" in st["note"], st
+    assert machine.succeed(f"cat {dump}") == native
+    machine.fail(f"ls {dump}.tmp")
+    wait_pushed(FAILED, 6)
+    machine.succeed("rm -f /run/fake-paperless-broken")
+    machine.succeed("systemctl start " + UNIT)  # the docker path again, as after a rollback
+    assert status()["result"] == "success", status()
+    assert "fake pg_dumpall of paperless-db" in machine.succeed(f"cat {dump}")
+
 with subtest("a failed group fails the run"):
     machine.succeed("rm -rf /volume1/Projects /volume1/Archive /volume1/Resources")
     machine.fail("systemctl start " + UNIT)
@@ -747,7 +797,7 @@ with subtest("a failed group fails the run"):
     assert st["backup_main_rc"] == 0 and st["backup_irreplaceable_rc"] == 1, st
     assert st["backup_rc"] == 1 and st["result"] == "failed", st
     assert "irreplaceable=1" in st["note"], st
-    wait_pushed(FAILED, 4)
+    wait_pushed(FAILED, 7)
 
 print(machine.succeed(f"cat {LOG}"))  # the whole story of this test, for the build log
 print(machine.succeed(f"cat {OFFSITE_LOG}"))
@@ -764,7 +814,7 @@ with subtest("an unmounted pool1 blocks the nightly run without being mounted fo
     # Pushed too, as a refusal: the unit is still "failed" from the subtest above, but the newest
     # job result in the journal (dependency) is what nas-notify-failed goes by.
     wait_pushed(REFUSED, 2)
-    assert ha_titles().count(FAILED) == 4, ha_titles()
+    assert ha_titles().count(FAILED) == 7, ha_titles()
     # the direct upload reads its trees on pool1: refused as well, without mounting it
     out = machine.fail(f"systemctl start {DIRECT_UNIT} 2>&1")
     assert "dependency" in out.lower(), out
