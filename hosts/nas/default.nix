@@ -23,6 +23,7 @@
     ./backup
     ./user-services.nix
     ./immich.nix # native Immich (IMMICH-CUTOVER.md)
+    ./paperless.nix # native Paperless (PAPERLESS-CUTOVER.md)
     ./archive-browser.nix # production archive-browser (module from the archive-browser flake)
     ./cutover.nix # ownership list, first-boot units and helper (installer RUNBOOK)
   ];
