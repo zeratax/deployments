@@ -23,6 +23,9 @@
   archive-browser = import ./archive-browser.nix { inherit pkgs inputs; };
   # Immich native (STAGE-B row 10): module, /data bind, hold-back stamp, postgres 18 + VectorChord.
   immich = import ./immich.nix { inherit pkgs inputs; };
+  # Paperless native (STAGE-B row 11): module, hold-back stamp, prepare refusals, OCR, Tika +
+  # Gotenberg, the scanner over SMB into consume, SMB's view of media.
+  paperless = import ./paperless.nix { inherit pkgs inputs; };
   # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on
   # RAM COW overlays, NIC naming, watchdog arming, dead-man and thermal-guard reboots.
   dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };
