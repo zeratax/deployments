@@ -1,0 +1,389 @@
+# nas: native Caddy replaces the Traefik container (STAGE-B row 3), plus Home Assistant behind it.
+# Not imported from ./default.nix yet: ./CADDY-CUTOVER.md says when, ./caddy-cutover.sh is the
+# window. CrowdSec is its own module (./crowdsec.nix), imported together with this one.
+#
+# Shape (inventory of the live Traefik 2026-11-11 in CADDY-CUTOVER.md):
+# - Certificates: security.acme (lego, DNS-01, provider `hetzner`), one cert per public hostname,
+#   as Traefik has them. Two Hetzner Cloud projects = two tokens = two credential files from sops,
+#   picked per cert by the zone that answers its `_acme-challenge` name. photos.abdinghoff.org uses
+#   the dmnd.sh token: `_acme-challenge.photos.abdinghoff.org` is a CNAME into dmnd.sh and lego
+#   follows it (that is how Traefik's `letsencrypt` resolver holds that cert today). No exec script.
+#   Propagation is checked against Hetzner's authoritative servers (the NXDOMAIN negative-cache
+#   lesson of DOCKER.md § TLS). `acme.staging` (default ON) sends every order to Let's Encrypt's
+#   staging CA: the rehearsal. Production is a deliberate one-line change.
+# - Caddy itself never touches ACME: `auto_https off` stays (archive-browser's module sets it, its
+#   `http://:5173` site is untouched), every public site is an explicit `https://` address with the
+#   cert files from /var/lib/acme, and :80 is an explicit site that redirects (301, as Traefik).
+# - The public sites are NOT in the main Caddyfile. They live in /etc/caddy/edge.caddyfile, which
+#   the main config imports through the gate /var/lib/caddy-edge/*.caddyfile (a glob, so an empty
+#   gate dir is valid and Caddy only serves :5173). Importing this module therefore changes nothing
+#   on 80/443/8083 and Traefik keeps them; certificates are ordered in the background. The window
+#   (caddy-cutover.sh) stops Traefik, links the edge file into the gate and reloads Caddy: seconds of
+#   downtime, and the rollback is the reverse. A later change drops the gate and Traefik for good.
+# - Backends: native services on loopback; the containers that stay on docker through their
+#   published ports on 127.0.0.1 (native Caddy cannot resolve container names, and their bridge
+#   IPs are not pinned). Radicale publishes nothing today: the window adds a compose override
+#   with 127.0.0.1:5232 (CADDY-CUTOVER.md).
+# - Home Assistant: smart.abdinghoff.org on 443 -> https://192.168.178.181:8123 with full
+#   verification (HA serves its Let's Encrypt cert for exactly this name: tls_server_name). On :80
+#   the ACME HTTP-01 path of that name goes to HA's own :80, so HA's Let's Encrypt add-on keeps
+#   renewing by HTTP-01 when the Fritz!Box forwards 80 to the NAS instead of to HA.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.nas.caddy;
+  inherit (lib) mkOption types;
+
+  gateDir = "/var/lib/caddy-edge";
+  logDir = config.services.caddy.logDir;
+
+  # LAN, tailnet, loopback: zellij's allow-list on :8083, Traefik's local-only@file plus the IPv6
+  # forms Traefik never saw (its IPv6 clients arrived as the docker gateway): ::1, Tailscale's ULA.
+  localOnly = [
+    "192.168.178.0/24"
+    "100.64.0.0/10"
+    "127.0.0.1/32"
+    "::1/128"
+    "fd7a:115c:a1e0::/48"
+  ];
+
+  robots = "noindex,nofollow,nosnippet,noarchive,notranslate,noimageindex";
+
+  # Every public route of Traefik (14 routers, 9 of them public, see the runbook), plus Home
+  # Assistant. zone: which token can write the `_acme-challenge` record (after CNAMEs).
+  sites = {
+    "media.dmnd.sh" = {
+      zone = "dmnd";
+      # Jellyfin streams: flush every write at once (Traefik: flushinterval label). Range/seek
+      # requests pass through untouched (no encode on any edge site).
+      proxy = ''
+        reverse_proxy 127.0.0.1:8096 {
+        		flush_interval -1
+        	}'';
+      # The jellyfin-headers middleware. X-Forwarded-Proto https is what Caddy sends anyway.
+      extra = ''header X-Robots-Tag "${robots}"'';
+    };
+    "sonarr.dmnd.sh" = {
+      zone = "dmnd";
+      proxy = "reverse_proxy 127.0.0.1:8989";
+    };
+    "radarr.dmnd.sh" = {
+      zone = "dmnd";
+      proxy = "reverse_proxy 127.0.0.1:7878";
+    };
+    "seerr.dmnd.sh" = {
+      zone = "dmnd";
+      proxy = "reverse_proxy 127.0.0.1:5055";
+    };
+    "photos.abdinghoff.org" = {
+      zone = "dmnd"; # CNAME delegation of _acme-challenge.photos into dmnd.sh
+      proxy = "reverse_proxy 127.0.0.1:${toString config.services.immich.port}";
+    };
+    "paperless.abdinghoff.org" = {
+      zone = "abdinghoff";
+      proxy = "reverse_proxy 127.0.0.1:${toString config.services.paperless.port}";
+    };
+    "dav.abdinghoff.org" = {
+      zone = "abdinghoff";
+      proxy = "reverse_proxy 127.0.0.1:5232";
+    };
+    "smart.abdinghoff.org" = {
+      zone = "abdinghoff";
+      # HA's own TLS stays on 8123 (LAN clients, the 8123 port forward). Verified against the
+      # system CAs under HA's real name; no skip-verify. Websockets need nothing extra in Caddy.
+      # Without HA's use_x_forwarded_for + trusted_proxies, HA answers 400 to every request that
+      # carries X-Forwarded-For: `homeAssistant.forwardedFor = false` strips it (HA then sees the
+      # NAS as the client for everyone, so only as a stopgap).
+      proxy = ''
+        reverse_proxy https://${cfg.homeAssistant.address}:8123 {
+        		# Caddy sends the upstream address as Host to an https:// upstream; HA gets its name.
+        		header_up Host {host}
+        		${lib.optionalString (!cfg.homeAssistant.forwardedFor) "header_up -X-Forwarded-For"}
+        		transport http {
+        			tls_server_name smart.abdinghoff.org
+        		}
+        	}'';
+    };
+  };
+
+  certDir = host: config.security.acme.certs.${host}.directory;
+
+  site = host: s: ''
+    https://${host} {
+    	tls ${certDir host}/cert.pem ${certDir host}/key.pem
+    	import edge_log ${host}
+    	header Strict-Transport-Security "max-age=${toString cfg.hstsMaxAge}"
+    ${lib.optionalString (lib.elem host cfg.brotliBlockHosts) ''
+      	# CVE-2026-111497 stopgap (Traefik's brotli-block.yml): no Brotli request bodies.
+      	@brotli header_regexp Content-Encoding (?i)br
+      	respond @brotli 403
+    ''}	${s.extra or ""}
+    	${s.proxy}
+    }
+  '';
+
+  edgeCaddyfile = pkgs.writeText "edge.caddyfile" ''
+    # Public sites of the NAS (hosts/nas/caddy.nix). Live only while linked into ${gateDir}.
+
+    (edge_log) {
+    	log {
+    		# <host>.edge.log; rolled files are <host>.edge-<time>.log, which CrowdSec's glob skips.
+    		output file ${logDir}/{args[0]}.edge.log {
+    			roll_size 100MiB
+    			roll_keep 5
+    			mode 0640
+    		}
+    		format json
+    	}
+    }
+
+    ${lib.concatStrings (lib.mapAttrsToList site sites)}
+    # :80. HA's HTTP-01 challenges go to HA's own :80 (its Let's Encrypt add-on), the rest is
+    # redirected like Traefik's web entrypoint (301, any host, path and query kept).
+    http://smart.abdinghoff.org {
+    	import edge_log http
+    	handle /.well-known/acme-challenge/* {
+    		reverse_proxy ${cfg.homeAssistant.address}:80
+    	}
+    	handle {
+    		redir https://{host}{uri} permanent
+    	}
+    }
+
+    http:// {
+    	import edge_log http
+    	redir https://{host}{uri} permanent
+    }
+
+    # zellij web, LAN and tailnet only (Traefik's zellij entrypoint + local-only@file). zellij
+    # serves a self-signed cert on loopback, hence no verification on this one hop.
+    http://:8083 {
+    	import edge_log zellij
+    	@local remote_ip ${lib.concatStringsSep " " localOnly}
+    	handle @local {
+    		reverse_proxy https://127.0.0.1:8082 {
+    			transport http {
+    				tls_insecure_skip_verify
+    			}
+    		}
+    	}
+    	respond 403
+    }
+  '';
+
+  # Fails the build if the edge file does not adapt (syntax, unknown directives). Cert files are
+  # not loaded by `adapt`, so this works without them.
+  checkedEdge =
+    pkgs.runCommand "edge.caddyfile-checked"
+      {
+        nativeBuildInputs = [ config.services.caddy.package ];
+      }
+      ''
+        HOME=$TMPDIR caddy adapt --adapter caddyfile --config ${edgeCaddyfile} > /dev/null
+        cp ${edgeCaddyfile} $out
+      '';
+
+  # Non-secret lego settings for the hetzner provider. The default propagation timeout (60 s) is
+  # short for a fresh record; Traefik never hit it only because it retried.
+  hetznerEnv = pkgs.writeText "acme-hetzner.env" ''
+    HETZNER_PROPAGATION_TIMEOUT=300
+    HETZNER_POLLING_INTERVAL=5
+    HETZNER_TTL=60
+  '';
+
+  stagingCA = "https://acme-staging-v02.api.letsencrypt.org/directory";
+in
+{
+  imports = [ ./notify.nix ];
+
+  options.nas.caddy = {
+    acme = {
+      staging = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Order every certificate from Let's Encrypt's STAGING CA (the rehearsal). Set false on
+          purpose once staging issued all of them (CADDY-CUTOVER.md); caddy-cutover.sh refuses a
+          window while any edge cert is from staging.
+        '';
+      };
+      useSops = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Take the token files from sops (off only in the VM test).";
+      };
+      credentialFiles = {
+        dmnd = mkOption {
+          type = types.path;
+          default = config.sops.secrets."acme-hetzner-dmnd".path;
+          defaultText = lib.literalExpression ''config.sops.secrets."acme-hetzner-dmnd".path'';
+          description = "File holding the Hetzner Cloud API token of the dmnd.sh project (token only).";
+        };
+        abdinghoff = mkOption {
+          type = types.path;
+          default = config.sops.secrets."acme-hetzner-abdinghoff".path;
+          defaultText = lib.literalExpression ''config.sops.secrets."acme-hetzner-abdinghoff".path'';
+          description = "File holding the Hetzner Cloud API token of the abdinghoff.org project.";
+        };
+      };
+    };
+    brotliBlockHosts = mkOption {
+      type = types.listOf (types.enum (lib.attrNames sites));
+      # Empty: Immich runs node 24.22.2 and Seerr's image 22.23.4, both past CVE-2026-111497
+      # (the block's own removal condition). The assertion below and the preflight check that.
+      default = [ ];
+      description = "Edge hosts that answer 403 to requests with a Brotli Content-Encoding.";
+    };
+    hstsMaxAge = mkOption {
+      type = types.ints.unsigned;
+      # 180 days, no includeSubDomains, no preload: per host, and reversible within half a year.
+      default = 15552000;
+      description = "Strict-Transport-Security max-age on every edge site.";
+    };
+    homeAssistant = {
+      address = mkOption {
+        type = types.str;
+        default = "192.168.178.181";
+        description = "Home Assistant (HA OS) on the LAN.";
+      };
+      forwardedFor = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Send X-Forwarded-For to HA. Needs `use_x_forwarded_for` + `trusted_proxies` in HA's
+          http: config (HA answers 400 otherwise). false strips the header: a stopgap.
+        '';
+      };
+    };
+    edgeFile = mkOption {
+      type = types.path;
+      readOnly = true;
+      default = checkedEdge;
+      description = "The checked edge Caddyfile (for the cutover and the test).";
+    };
+    sites = mkOption {
+      type = types.listOf types.str;
+      readOnly = true;
+      default = lib.attrNames sites;
+      description = "The public hostnames (one ACME cert each).";
+    };
+  };
+
+  config = {
+    assertions = [
+      {
+        # Immich's Express decompresses Brotli request bodies with node's zlib, before auth.
+        assertion =
+          lib.elem "photos.abdinghoff.org" cfg.brotliBlockHosts
+          || lib.versionAtLeast pkgs.nodejs-slim_24.version "24.22.1";
+        message = "nodejs 24 is older than 24.22.1 (CVE-2026-111497): add photos.abdinghoff.org to nas.caddy.brotliBlockHosts.";
+      }
+      {
+        assertion =
+          lib.elem "paperless.abdinghoff.org" cfg.brotliBlockHosts
+          || lib.versionAtLeast config.services.paperless.package.python.pkgs.brotli.version "1.2.1";
+        message = "Paperless' python brotli is older than 1.2.1: add paperless.abdinghoff.org to nas.caddy.brotliBlockHosts.";
+      }
+    ];
+
+    sops.secrets = lib.mkIf cfg.acme.useSops {
+      # root:root 0400: lego reads them through systemd's LoadCredential=, as root.
+      "acme-hetzner-dmnd".sopsFile = ./secrets/nas.yaml;
+      "acme-hetzner-abdinghoff".sopsFile = ./secrets/nas.yaml;
+    };
+
+    security.acme = {
+      acceptTerms = true;
+      defaults = {
+        email = "cert@zera.tax"; # Traefik's ACME_EMAIL
+        server = lib.mkIf cfg.acme.staging stagingCA;
+        dnsProvider = "hetzner";
+        # Authoritative for both zones (abdinghoff.org and dmnd.sh): no recursor's negative cache,
+        # and the photos CNAME is answered from the source.
+        dnsResolver = "hydrogen.ns.hetzner.com:53,helium.ns.hetzner.de:53";
+        environmentFile = hetznerEnv;
+        group = config.services.caddy.group;
+        reloadServices = [ "caddy.service" ];
+      };
+      # One cert per name. A later *.internal.abdinghoff.org wildcard is one more entry here
+      # (zone abdinghoff, extraDomainNames) and its sites `useACMEHost` it: CADDY-CUTOVER.md.
+      certs = lib.mapAttrs (_: s: {
+        credentialFiles.HETZNER_API_TOKEN_FILE = cfg.acme.credentialFiles.${s.zone};
+      }) sites;
+    };
+
+    # A renewal that keeps failing reaches Jona's phone (lego retries every 15 min until then).
+    systemd.services = lib.mkMerge [
+      (lib.mapAttrs' (
+        host: _: lib.nameValuePair "acme-order-renew-${host}" { onFailure = [ config.nas.notify.onFailure ]; }
+      ) sites)
+      {
+        caddy = {
+          # The edge file is imported at runtime: a change to it must reload Caddy too.
+          reloadTriggers = [ checkedEdge ];
+          onFailure = [ config.nas.notify.onFailure ];
+          # CrowdSec (crowdsec.nix) reads the edge logs through the caddy group. 0750: the logs
+          # hold client IPs and URLs.
+          serviceConfig.LogsDirectoryMode = "0750";
+        };
+      }
+    ];
+
+    services.caddy = {
+      enable = true;
+      # Appended to archive-browser's `auto_https off`.
+      globalConfig = ''
+        servers {
+        	timeouts {
+        		read_header 1m
+        	}
+        }
+      '';
+      extraConfig = ''
+        # Public sites: empty until caddy-cutover.sh links ${edgeCaddyfile.name} in (a glob that
+        # matches nothing is allowed).
+        import ${gateDir}/*.caddyfile
+      '';
+    };
+
+    environment.etc."caddy/edge.caddyfile".source = checkedEdge;
+    systemd.tmpfiles.settings."10-caddy-edge" =
+      {
+        "${gateDir}".d = {
+          user = "root";
+          group = "root";
+          mode = "0755";
+        };
+        "${logDir}".d = {
+          user = config.services.caddy.user;
+          group = config.services.caddy.group;
+          mode = "0750";
+        };
+      }
+      # The edge logs exist from the deploy on, long before the window writes to them: CrowdSec
+      # only tails files its glob matched when it started (it logs "No matching files" and never
+      # looks again), so files that first appear in the window would go unread until a restart.
+      // lib.genAttrs (map (n: "${logDir}/${n}.edge.log") (lib.attrNames sites ++ [ "http" "zellij" ])) (_: {
+        f = {
+          user = config.services.caddy.user;
+          group = config.services.caddy.group;
+          mode = "0640";
+        };
+      });
+
+    # Real client IPs for Paperless: Caddy connects from loopback, Traefik from the docker range
+    # (kept until Traefik is gone, for the rollback).
+    services.paperless.settings.PAPERLESS_TRUSTED_PROXIES = lib.mkForce "127.0.0.1,::1,172.16.0.0/12";
+
+    # docker.nix opens these too while Traefik publishes them; they stay Caddy's afterwards.
+    networking.firewall.allowedTCPPorts = [
+      80
+      443
+      8083
+    ];
+  };
+}

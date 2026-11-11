@@ -26,6 +26,9 @@
   # Paperless native (STAGE-B row 11): module, hold-back stamp, prepare refusals, OCR, Tika +
   # Gotenberg, the scanner over SMB into consume, SMB's view of media.
   paperless = import ./paperless.nix { inherit pkgs inputs; };
+  # Caddy + CrowdSec native (STAGE-B row 3): fake ACME (pebble) DNS-01 with the per-zone tokens,
+  # the edge gate, every route, Home Assistant over verified TLS, :80, zellij, the firewall bouncer.
+  caddy = import ./caddy.nix { inherit pkgs inputs; };
   # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on
   # RAM COW overlays, NIC naming, watchdog arming, dead-man and thermal-guard reboots.
   dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };
