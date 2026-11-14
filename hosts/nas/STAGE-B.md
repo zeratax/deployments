@@ -41,7 +41,7 @@ them, native units get the same paths in their own mount namespace via systemd `
 
 ## Other step-B items
 
-- **Homes onto NVMe** (Jona, 2026-10-25): new pool2 subvolume `@home`, copy `/home/jonaa` (8 GiB without the
+- **Homes onto NVMe** (Jona, 2026-10-25; 2026-11-14: also consider `/nix` and `/var/lib` onto pool2, system disk is 128 GB): new pool2 subvolume `@home`, copy `/home/jonaa` (8 GiB without the
   downloader output dirs), move `of-dl/run` and `beautyfulaudio/audio` (≈450 GiB) to an HDD location instead,
   then switch the `/home` mount. Snapshots for the new subvolume.
 - **`/volume2/docker` → subvolume** so pool2 service state can be snapshotted per service (reflink copy, rename).

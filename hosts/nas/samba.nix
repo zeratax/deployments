@@ -222,6 +222,10 @@ in
         browseable = "yes";
         "read only" = "no";
         "valid users" = [ "@ughomeusers" ];
+        # Clients (Ingo's) create files 666 and dirs 777; cap them so a home stays private to its
+        # owner (+ read for the group). Only caps: jonaa's 600/700 trees are unaffected.
+        "create mask" = "0640";
+        "directory mask" = "0750";
       }
       // recycle "/home" "%u";
 
@@ -336,17 +340,25 @@ in
   # redundancy, and if it is gone Unsorted refuses connections (guard) while the pool1
   # shares stay reachable. The samba module already orders nmbd before smbd.
   systemd.services =
-    lib.genAttrs [ "samba-smbd" "samba-nmbd" ] (_: {
-      requisite = mountUnits [
-        "volume1"
-        "home"
-      ];
-      after = mountUnits [
-        "volume1"
-        "home"
-        "volume2"
-      ];
-    })
+    lib.genAttrs [ "samba-smbd" "samba-nmbd" ] (
+      name:
+      {
+        requisite = mountUnits [
+          "volume1"
+          "home"
+        ];
+        after = mountUnits [
+          "volume1"
+          "home"
+          "volume2"
+        ];
+      }
+      # A config change (the module's restartTriggers) would restart smbd and drop every open SMB
+      # session mid-copy. smbd re-reads smb.conf on SIGHUP (the module's ExecReload), so reload
+      # instead. Catch: a samba package update then also only reloads, the new binary runs after
+      # `systemctl restart samba-smbd` or the next reboot.
+      // lib.optionalAttrs (name == "samba-smbd") { reloadIfChanged = true; }
+    )
     // {
       # Only advertise a NAS that can serve: wsdd never runs without smbd and goes down with
       # it. Part of samba.target like smbd/nmbd (`systemctl start samba.target` brings all
