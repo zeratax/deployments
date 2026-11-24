@@ -9,11 +9,11 @@
         "uv2nix": "uv2nix"
       },
       "locked": {
-        "lastModified": 1795533059,
-        "narHash": "sha256-6eHXFDZgbvj2p4n7E23AEsPSPMLR93N6LbYuNQjZYvo=",
+        "lastModified": 1795554311,
+        "narHash": "sha256-y1iXTX5XJvzcD9FqV5YqH3bmZb0WJGNbEx+F+Z07Knw=",
         "ref": "refs/heads/main",
-        "rev": "2eab5b07b0378a5a89c828712661fc577eb9b6bc",
-        "revCount": 345,
+        "rev": "1f8c2b6af73e4477b3fb26fdf2e227bbbdd597d9",
+        "revCount": 346,
         "type": "git",
         "url": "ssh://git@github.com/zeratax/archive-browser"
       },
