@@ -112,6 +112,13 @@ let
 
   certDir = host: config.security.acme.certs.${host}.directory;
 
+  # Every edge log name (<name>.edge.log): one per site, the :8123 site, :80 and zellij.
+  edgeLogs = lib.attrNames sites ++ [
+    "smart-8123"
+    "http"
+    "zellij"
+  ];
+
   site = host: s: ''
     https://${host} {
     	tls ${certDir host}/cert.pem ${certDir host}/key.pem
@@ -317,6 +324,15 @@ in
 
     # A renewal that keeps failing reaches Jona's phone (lego retries every 15 min until then).
     systemd.services = lib.mkMerge [
+      # A deploy that adds an edge log creates it while CrowdSec runs: its one tail attempt can race
+      # the file's creation (2026-12-05, smart-8123: "permission denied", never retried). Restart
+      # CrowdSec whenever the set of edge logs changes, after tmpfiles has created them.
+      (lib.mkIf config.services.crowdsec.enable {
+        crowdsec = {
+          restartTriggers = [ (lib.concatStringsSep " " edgeLogs) ];
+          after = [ "systemd-tmpfiles-resetup.service" ];
+        };
+      })
       (lib.mapAttrs' (
         host: _: lib.nameValuePair "acme-order-renew-${host}" { onFailure = [ config.nas.notify.onFailure ]; }
       ) sites)
@@ -374,7 +390,7 @@ in
       # The edge logs exist from the deploy on, long before the window writes to them: CrowdSec
       # only tails files its glob matched when it started (it logs "No matching files" and never
       # looks again), so files that first appear in the window would go unread until a restart.
-      // lib.genAttrs (map (n: "${logDir}/${n}.edge.log") (lib.attrNames sites ++ [ "smart-8123" "http" "zellij" ])) (_: {
+      // lib.genAttrs (map (n: "${logDir}/${n}.edge.log") edgeLogs) (_: {
         f = {
           user = config.services.caddy.user;
           group = config.services.caddy.group;
