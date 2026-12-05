@@ -9,11 +9,11 @@
         "uv2nix": "uv2nix"
       },
       "locked": {
-        "lastModified": 1795560742,
-        "narHash": "sha256-w8BjBQ6B4ccetpM82RROTYrBw32n2M0fVhMZC9w0QLo=",
+        "lastModified": 1796498068,
+        "narHash": "sha256-g+HfscD5nR57Wi4kk2F/qvUVZr1kxF8P8iAqP8UFQWQ=",
         "ref": "refs/heads/main",
-        "rev": "0e0f12540aed9c2f05fb50cd00518fd2937d9073",
-        "revCount": 349,
+        "rev": "fcd9aa9d2ca315a58c7c28274ee63aa92e3ae732",
+        "revCount": 351,
         "type": "git",
         "url": "ssh://git@github.com/zeratax/archive-browser"
       },
@@ -715,16 +715,16 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1775639890,
-        "narHash": "sha256-9O9gNidrdzcb7vgKGtff7QiLtr0IsVaCi0pAXm8anhQ=",
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "456e8a9468b9d46bd8c9524425026c00745bc4d2",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
         "type": "github"
       },
       "original": {
         "owner": "NixOS",
-        "ref": "nixpkgs-unstable",
+        "ref": "nixos-unstable",
         "repo": "nixpkgs",
         "type": "github"
       }
