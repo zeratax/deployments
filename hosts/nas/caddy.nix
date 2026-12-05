@@ -40,6 +40,13 @@ let
   gateDir = "/var/lib/caddy-edge";
   logDir = config.services.caddy.logDir;
 
+  # Caddy's admin API, on a unix socket instead of localhost:2019. On TCP any local process (and
+  # every host-network container) could GET the config or POST /load a new one, unauthenticated.
+  # The socket is 0200 caddy (Caddy's default for unix sockets) in a 0700 caddy directory: only
+  # Caddy itself and root. The module's reload (`caddy reload`, run as caddy) reads this address
+  # from the config, so reloads keep working; anything else that wants the API runs as root.
+  adminSocket = "/run/caddy/admin.sock";
+
   # LAN, tailnet, loopback: zellij's allow-list on :8083, Traefik's local-only@file plus the IPv6
   # forms Traefik never saw (its IPv6 clients arrived as the docker gateway): ::1, Tailscale's ULA.
   localOnly = [
@@ -318,9 +325,16 @@ in
           # The edge file is imported at runtime: a change to it must reload Caddy too.
           reloadTriggers = [ checkedEdge ];
           onFailure = [ config.nas.notify.onFailure ];
-          # CrowdSec (crowdsec.nix) reads the edge logs through the caddy group. 0750: the logs
-          # hold client IPs and URLs.
-          serviceConfig.LogsDirectoryMode = "0750";
+          serviceConfig = {
+            # CrowdSec (crowdsec.nix) reads the edge logs through the caddy group. 0750: the logs
+            # hold client IPs and URLs.
+            LogsDirectoryMode = "0750";
+            # The admin socket's directory. A unit change, so the deploy that moves the admin API
+            # restarts Caddy instead of reloading it: a reload could not work across the move (the
+            # new `caddy reload` talks to the socket, the old process only has :2019).
+            RuntimeDirectory = "caddy";
+            RuntimeDirectoryMode = "0700";
+          };
         };
       }
     ];
@@ -329,6 +343,7 @@ in
       enable = true;
       # Appended to archive-browser's `auto_https off`.
       globalConfig = ''
+        admin unix/${adminSocket}
         servers {
         	timeouts {
         		read_header 1m

@@ -43,6 +43,19 @@ with subtest("before the gate: Caddy has no public site, 80/443/8083 stay free (
     # The edge logs already exist (tmpfiles), so CrowdSec tails them from its first start.
     nas.succeed("test -f /var/log/caddy/radarr.dmnd.sh.edge.log && test -f /var/log/caddy/http.edge.log")
 
+with subtest("admin API: only Caddy's unix socket (caddy and root), nothing on TCP :2019"):
+    assert ":2019 " not in nas.succeed("ss -tlnH")
+    nas.fail("curl -s --max-time 5 http://127.0.0.1:2019/config/")
+    st = nas.succeed("stat -c '%U %a' /run/caddy /run/caddy/admin.sock").split("\n")
+    assert st[:2] == ["caddy 700", "caddy 200"], st
+    nas.succeed("curl -sf --unix-socket /run/caddy/admin.sock http://localhost/config/ "
+                "| jq -e '.admin.listen == \"unix//run/caddy/admin.sock\"'")
+    # Any other local user (a host-network container, a user unit) cannot reach it at all.
+    nas.fail("runuser -u nobody -- curl -s --max-time 5 --unix-socket /run/caddy/admin.sock http://localhost/config/")
+    # The module's reload (`caddy reload` as caddy) goes over the socket; the gate step below and
+    # caddy-cutover.sh rely on it.
+    nas.succeed("systemctl reload caddy")
+
 with subtest("one cert per name from the fake CA, each with the token of its zone (photos: dmnd.sh)"):
     for h in ALL:
         # acme-<name> puts a self-signed (minica) placeholder there first; the order replaces it.
