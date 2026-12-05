@@ -29,7 +29,7 @@ let
             pass
 
 
-    http.server.HTTPServer(("127.0.0.1", 8123), Handler).serve_forever()
+    http.server.HTTPServer(("127.0.0.1", 18123), Handler).serve_forever()
   '';
 in
 {
@@ -49,7 +49,7 @@ in
     targetFile = "/etc/fake-ha/target";
   };
   environment.etc = {
-    "fake-ha/url".text = "http://127.0.0.1:8123/";
+    "fake-ha/url".text = "http://127.0.0.1:18123/"; # not 8123: the edge (caddy.nix) listens there
     "fake-ha/token".text = "test-token\n";
     "fake-ha/target".text = "mobile_app_test\n";
   };

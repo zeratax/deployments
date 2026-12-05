@@ -11,14 +11,14 @@
 # - Bouncer: crowdsec-firewall-bouncer in iptables mode (the NAS's firewall is the NixOS iptables
 #   one on iptables-nft, docker uses it as well; the nftables mode would need
 #   networking.nftables.enable, a firewall rewrite of its own). Its rule lives in the chain
-#   nas-crowdsec, which INPUT enters only for TCP 80/443/8083 (Caddy): a ban never cuts ssh, SMB,
+#   nas-crowdsec, which INPUT enters only for TCP 80/443/8083/8123 (Caddy): a ban never cuts ssh, SMB,
 #   NUT or the LAN ports, and never the replies to the NAS's own outbound connections. Container
-#   ports are LAN-only (the Fritz!Box forwards 80/443 to the NAS and 8123 to HA), DNAT'd past
+#   ports are LAN-only (the Fritz!Box forwards 80/443/8123 to the NAS; Caddy proxies 8123 to HA), DNAT'd past
 #   INPUT, and not covered, as with Traefik's plugin.
 # - Never the LAN or the tailnet: a parser whitelist (no alert can come from them) and a profile
 #   filter (no decision for them, whatever the alert). The community blocklist never lists private
 #   ranges. The LAN's global IPv6 addresses rotate with the prefix and cannot be listed: a ban of
-#   one would only close 80/443/8083 for it (see the chain), lifted with `cscli decisions delete --ip`.
+#   one would only close 80/443/8083/8123 for it (see the chain), lifted with `cscli decisions delete --ip`.
 { lib, ... }:
 let
   # LAN, tailnet (IPv4 CGNAT + Tailscale's ULA), loopback, link-local and ULA.
@@ -33,7 +33,7 @@ let
   inRange = lib.concatMapStringsSep " || " (r: "IpInRange(Alert.GetValue(), '${r}')") neverBan;
   lapi = "127.0.0.1:8182"; # 8080 is gluetun's (qBittorrent), published on the host
   chain = "nas-crowdsec";
-  jump = "INPUT -p tcp -m multiport --dports 80,443,8083 -j ${chain}";
+  jump = "INPUT -p tcp -m multiport --dports 80,443,8083,8123 -j ${chain}";
 in
 {
   # The bouncer inserts its rule into this chain (iptables_chains below). Recreated with every

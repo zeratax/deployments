@@ -64,9 +64,9 @@ with subtest("one cert per name from the fake CA, each with the token of its zon
 
 acme.succeed(f"curl -sk https://localhost:15000/roots/0 > {ROOT}")
 
-with subtest("open the gate (the window's step): 80/443/8083 on IPv4 and IPv6"):
+with subtest("open the gate (the window's step): 80/443/8083/8123 on IPv4 and IPv6"):
     nas.succeed(f"ln -s /etc/caddy/edge.caddyfile {GATE} && systemctl reload caddy")
-    for p in (80, 443, 8083):
+    for p in (80, 443, 8083, 8123):
         nas.wait_for_open_port(p)
         out = nas.succeed("ss -tlnH")
         assert f"*:{p} " in out or f"[::]:{p} " in out, (p, out)
@@ -132,6 +132,13 @@ with subtest("Home Assistant: 443 -> HA's own TLS on 8123, verified under its re
     body = json.loads(wan("https://smart.abdinghoff.org/api/websocket", "smart.abdinghoff.org"))
     assert body["port"] == 8123 and body["host"] == "smart.abdinghoff.org", body
     assert body["xff"] == acme_ip and body["xfp"] == "https", body
+    # The same HA through the edge's :8123 (apps still configured with :8123), with its own log.
+    body = json.loads(acme.succeed(
+        f"curl -sS --max-time 30 --cacert {ROOT} --resolve smart.abdinghoff.org:8123:{nas_ip} "
+        "https://smart.abdinghoff.org:8123/api/websocket"))
+    assert body["port"] == 8123 and body["host"] == "smart.abdinghoff.org", body
+    assert body["xff"] == acme_ip and body["xfp"] == "https", body
+    nas.succeed("test -s /var/log/caddy/smart-8123.edge.log")
     ws = acme.execute(
         f"curl -sS -i --http1.1 --max-time 5 --cacert {ROOT} --resolve smart.abdinghoff.org:443:{nas_ip} "
         "-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' "
@@ -178,7 +185,7 @@ with subtest("CrowdSec: LAPI, bouncer registered, edge logs acquired"):
 
 with subtest("a ban drops the internet client on 80/443/8083 only, never the LAN; lifting it restores access"):
     rules = nas.succeed("iptables -S; ip6tables -S")
-    assert rules.count("-A INPUT -p tcp -m multiport --dports 80,443,8083 -j nas-crowdsec") == 2, rules
+    assert rules.count("-A INPUT -p tcp -m multiport --dports 80,443,8083,8123 -j nas-crowdsec") == 2, rules
     nas.succeed(f"cscli decisions add --ip {acme_ip} --duration 10m --reason test")
     acme.wait_until_fails(f"curl -s --max-time 3 -o /dev/null --cacert {ROOT} --resolve radarr.dmnd.sh:443:{nas_ip} https://radarr.dmnd.sh/", timeout=60)
     ha.succeed("curl -s --max-time 5 --interface 192.168.178.50 -o /dev/null http://192.168.178.161:8083/")
@@ -197,6 +204,6 @@ with subtest("the gate survives a Caddy restart; closing it (the rollback) frees
     nas.wait_for_open_port(443)
     wan("-o /dev/null https://dav.abdinghoff.org/", "dav.abdinghoff.org")
     nas.succeed(f"rm {GATE} && systemctl reload caddy")
-    nas.wait_until_succeeds("! ss -tlnH | grep -qE ':(80|443|8083) '", timeout=30)
+    nas.wait_until_succeeds("! ss -tlnH | grep -qE ':(80|443|8083|8123) '", timeout=30)
     nas.succeed(f"ln -s /etc/caddy/edge.caddyfile {GATE} && systemctl reload caddy")
     nas.wait_for_open_port(443)

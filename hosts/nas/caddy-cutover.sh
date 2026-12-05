@@ -176,11 +176,11 @@ preflight() {
   systemctl is-active --quiet crowdsec.service || die "crowdsec.service (native) is not active"
   systemctl is-active --quiet crowdsec-firewall-bouncer.service || die "crowdsec-firewall-bouncer.service is not active"
   [ -n "$(ss -tlnH "src $LAPI")" ] || die "the native LAPI is not on $LAPI"
-  # crowdsec.nix: INPUT jumps to nas-crowdsec for 80/443/8083 only, the bouncer's rule sits in there.
+  # crowdsec.nix: INPUT jumps to nas-crowdsec for 80/443/8083/8123 only, the bouncer's rule sits in there.
   local ipt
   for ipt in iptables ip6tables; do
     ipt=$($ipt -S 2>/dev/null || true)
-    grep -q -- '-A INPUT .*--dports 80,443,8083 -j nas-crowdsec' <<<"$ipt" || die "no INPUT jump to nas-crowdsec for 80,443,8083 ($ipt)"
+    grep -q -- '-A INPUT .*--dports 80,443,8083,8123 -j nas-crowdsec' <<<"$ipt" || die "no INPUT jump to nas-crowdsec for 80,443,8083,8123 ($ipt)"
     grep -qiE -- '^-A nas-crowdsec .*crowdsec' <<<"$ipt" || die "the bouncer has no rule in nas-crowdsec"
   done
   # Never the LAN: no active decision for a LAN / tailnet address.

@@ -142,6 +142,16 @@ let
     }
 
     ${lib.concatStrings (lib.mapAttrsToList site sites)}
+    # Home Assistant also on :8123: the Fritz!Box forwards 8123 here instead of to HA, so companion
+    # apps still configured with smart.abdinghoff.org:8123 keep working through the edge. Same
+    # cert and backend as the 443 site; HA's own 8123 is LAN-only.
+    https://smart.abdinghoff.org:8123 {
+    	tls ${certDir "smart.abdinghoff.org"}/cert.pem ${certDir "smart.abdinghoff.org"}/key.pem
+    	import edge_log smart-8123
+    	header Strict-Transport-Security "max-age=${toString cfg.hstsMaxAge}"
+    	${sites."smart.abdinghoff.org".proxy}
+    }
+
     # :80. HA's HTTP-01 challenges go to HA's own :80 (its Let's Encrypt add-on), the rest is
     # redirected like Traefik's web entrypoint (301, any host, path and query kept).
     http://smart.abdinghoff.org {
@@ -367,7 +377,7 @@ in
       # The edge logs exist from the deploy on, long before the window writes to them: CrowdSec
       # only tails files its glob matched when it started (it logs "No matching files" and never
       # looks again), so files that first appear in the window would go unread until a restart.
-      // lib.genAttrs (map (n: "${logDir}/${n}.edge.log") (lib.attrNames sites ++ [ "http" "zellij" ])) (_: {
+      // lib.genAttrs (map (n: "${logDir}/${n}.edge.log") (lib.attrNames sites ++ [ "smart-8123" "http" "zellij" ])) (_: {
         f = {
           user = config.services.caddy.user;
           group = config.services.caddy.group;
@@ -384,6 +394,7 @@ in
       80
       443
       8083
+      8123 # Home Assistant through the edge (see the :8123 site)
     ];
   };
 }
