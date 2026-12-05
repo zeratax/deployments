@@ -19,7 +19,16 @@
 #   filter (no decision for them, whatever the alert). The community blocklist never lists private
 #   ranges. The LAN's global IPv6 addresses rotate with the prefix and cannot be listed: a ban of
 #   one would only close 80/443/8083/8123 for it (see the chain), lifted with `cscli decisions delete --ip`.
-{ lib, ... }:
+# - Alert export for security-watch (jonaa's weekly user unit, Sun 10:00): `cscli alerts list`
+#   needs the LAPI machine credentials (crowdsec, 0600), and a watcher login of jonaa's own could
+#   also post alerts. A daily oneshot as crowdsec writes the last 7 days to a file only jonaa (ACL)
+#   and crowdsec can read.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   # LAN, tailnet (IPv4 CGNAT + Tailscale's ULA), loopback, link-local and ULA.
   neverBan = [
@@ -34,6 +43,10 @@ let
   lapi = "127.0.0.1:8182"; # 8080 is gluetun's (qBittorrent), published on the host
   chain = "nas-crowdsec";
   jump = "INPUT -p tcp -m multiport --dports 80,443,8083,8123 -j ${chain}";
+
+  # Alert source IPs and the requests that tripped a scenario: not world-readable, like the edge logs.
+  exportDir = "/var/lib/crowdsec-export";
+  exportReader = "jonaa";
 in
 {
   # The bouncer inserts its rule into this chain (iptables_chains below). Recreated with every
@@ -125,6 +138,55 @@ in
       iptables_chains = [ chain ];
       deny_action = "DROP";
       update_frequency = "10s";
+    };
+  };
+
+  # ${exportDir}/alerts-7d.json = {generated_at, since, alerts: `cscli alerts list -o json`}. A
+  # failed run leaves the previous file in place; its generated_at shows the age.
+  systemd.services.crowdsec-alerts-export = {
+    description = "Export CrowdSec's alerts of the last 7 days for security-watch";
+    after = [ "crowdsec.service" ];
+    path = [
+      config.services.crowdsec.package
+      pkgs.jq
+      pkgs.acl
+    ];
+    script = ''
+      set -euo pipefail
+      tmp=$(mktemp ${exportDir}/.alerts-7d.XXXXXX)
+      trap 'rm -f "$tmp"' EXIT
+      cscli alerts list -o json --since 7d --limit 0 \
+        | jq --arg at "$(date -Iseconds)" '{generated_at: $at, since: "7d", alerts: (. // [])}' > "$tmp"
+      chmod 0640 "$tmp"
+      setfacl -m u:${exportReader}:r "$tmp"
+      mv "$tmp" ${exportDir}/alerts-7d.json
+      trap - EXIT
+    '';
+    serviceConfig = {
+      Type = "oneshot";
+      User = config.services.crowdsec.user;
+      Group = config.services.crowdsec.group;
+      StateDirectory = "crowdsec-export";
+      StateDirectoryMode = "0755";
+      UMask = "0077";
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      NoNewPrivileges = true;
+      RestrictAddressFamilies = [
+        "AF_UNIX"
+        "AF_INET"
+        "AF_INET6"
+      ];
+    };
+  };
+  # Daily, so a manual security-watch run also gets a fresh file; 09:45 is before its Sunday 10:00.
+  systemd.timers.crowdsec-alerts-export = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 09:45:00";
+      Persistent = true;
     };
   };
 }

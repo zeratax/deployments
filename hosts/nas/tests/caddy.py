@@ -186,6 +186,9 @@ with subtest("CrowdSec: LAPI, bouncer registered, edge logs acquired"):
     nas.succeed("ls /etc/crowdsec/parsers/s02-enrich/ | grep -q nixos-generated")
     nas.succeed("grep -Rq '192.168.178.0/24' /etc/crowdsec/parsers/s02-enrich/")
     nas.succeed("grep -q \"IpInRange(Alert.GetValue(), '100.64.0.0/10')\" /etc/crowdsec/profiles.yaml")
+    # No alert yet (no scenarios offline): the export still writes a valid, empty list.
+    nas.succeed("systemctl start crowdsec-alerts-export.service")
+    nas.succeed("jq -e '.alerts == [] and .since == \"7d\"' /var/lib/crowdsec-export/alerts-7d.json")
 
 with subtest("a ban drops the internet client on 80/443/8083 only, never the LAN; lifting it restores access"):
     rules = nas.succeed("iptables -S; ip6tables -S")
@@ -202,6 +205,22 @@ with subtest("a ban drops the internet client on 80/443/8083 only, never the LAN
     assert "DROP" in nas.succeed("iptables -S CROWDSEC_CHAIN")
     nas.succeed(f"cscli decisions delete --ip {acme_ip}")
     acme.wait_until_succeeds(f"curl -s --max-time 3 -o /dev/null --cacert {ROOT} --resolve radarr.dmnd.sh:443:{nas_ip} https://radarr.dmnd.sh/", timeout=60)
+
+with subtest("alert export for security-watch: the week's alerts, readable by jonaa and nobody else"):
+    EXPORT = "/var/lib/crowdsec-export/alerts-7d.json"
+    assert nas.succeed("systemctl is-active crowdsec-alerts-export.timer").strip() == "active"
+    # jonaa cannot list them itself (the machine credentials are crowdsec's): the reason for the file.
+    nas.fail("runuser -u jonaa -- cscli alerts list -o json")
+    # The manual ban above is an alert for the internet client.
+    nas.succeed("systemctl start crowdsec-alerts-export.service")
+    assert nas.succeed(f"stat -c '%U:%G %a' {EXPORT}").strip() == "crowdsec:crowdsec 640"
+    doc = json.loads(nas.succeed(f"runuser -u jonaa -- cat {EXPORT}"))
+    assert doc["since"] == "7d" and doc["generated_at"], doc
+    assert any(a["source"]["ip"] == acme_ip for a in doc["alerts"]), doc
+    nas.fail(f"runuser -u nobody -- cat {EXPORT}")
+    # No temp files left behind; a second run replaces the file.
+    nas.succeed("systemctl start crowdsec-alerts-export.service")
+    assert nas.succeed("ls -A /var/lib/crowdsec-export").split() == ["alerts-7d.json"]
 
 with subtest("the gate survives a Caddy restart; closing it (the rollback) frees 80/443/8083 again"):
     nas.succeed("systemctl restart caddy")

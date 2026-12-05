@@ -262,6 +262,9 @@ pkgs.testers.runNixOSTest {
         );
         services.crowdsec.autoUpdateService = lib.mkForce false;
 
+        # The reader of the alert export (security-watch runs as jonaa).
+        users.users.jonaa.isNormalUser = true;
+
         # A host port outside the edge (stands in for ssh/SMB): a ban must not close it.
         networking.firewall.allowedTCPPorts = [ 9999 ];
         systemd.services.other-port = {
