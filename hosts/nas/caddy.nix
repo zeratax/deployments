@@ -24,10 +24,9 @@
 #   published ports on 127.0.0.1 (native Caddy cannot resolve container names, and their bridge
 #   IPs are not pinned). Radicale publishes nothing today: the window adds a compose override
 #   with 127.0.0.1:5232 (CADDY-CUTOVER.md).
-# - Home Assistant: smart.abdinghoff.org on 443 -> https://192.168.178.181:8123 with full
-#   verification (HA serves its Let's Encrypt cert for exactly this name: tls_server_name). On :80
-#   the ACME HTTP-01 path of that name goes to HA's own :80, so HA's Let's Encrypt add-on keeps
-#   renewing by HTTP-01 when the Fritz!Box forwards 80 to the NAS instead of to HA.
+# - Home Assistant: smart.abdinghoff.org on 443 -> http://192.168.178.181:8123. Since 2026-12-05
+#   HA serves plain HTTP on 8123, LAN-only (the Fritz!Box forward is gone): this edge is the only
+#   way in from outside and holds the only certificate; HA has no cert and no ACME of its own.
 {
   config,
   lib,
@@ -93,20 +92,14 @@ let
     };
     "smart.abdinghoff.org" = {
       zone = "abdinghoff";
-      # HA's own TLS stays on 8123 (LAN clients, the 8123 port forward). Verified against the
-      # system CAs under HA's real name; no skip-verify. Websockets need nothing extra in Caddy.
-      # Without HA's use_x_forwarded_for + trusted_proxies, HA answers 400 to every request that
-      # carries X-Forwarded-For: `homeAssistant.forwardedFor = false` strips it (HA then sees the
-      # NAS as the client for everyone, so only as a stopgap).
-      proxy = ''
-        reverse_proxy https://${cfg.homeAssistant.address}:8123 {
-        		# Caddy sends the upstream address as Host to an https:// upstream; HA gets its name.
-        		header_up Host {host}
-        		${lib.optionalString (!cfg.homeAssistant.forwardedFor) "header_up -X-Forwarded-For"}
-        		transport http {
-        			tls_server_name smart.abdinghoff.org
-        		}
-        	}'';
+      # HA on the LAN over plain HTTP (Host passes through unchanged). Websockets need nothing
+      # extra in Caddy. Without HA's use_x_forwarded_for + trusted_proxies (its storage-managed
+      # http config), HA answers 400 to every request that carries X-Forwarded-For:
+      # `homeAssistant.forwardedFor = false` strips it (HA then sees the NAS as the client for
+      # everyone, so only as a stopgap).
+      proxy =
+        "reverse_proxy http://${cfg.homeAssistant.address}:8123"
+        + lib.optionalString (!cfg.homeAssistant.forwardedFor) " {\n\t\theader_up -X-Forwarded-For\n\t}";
     };
   };
 
@@ -152,18 +145,7 @@ let
     	${sites."smart.abdinghoff.org".proxy}
     }
 
-    # :80. HA's HTTP-01 challenges go to HA's own :80 (its Let's Encrypt add-on), the rest is
-    # redirected like Traefik's web entrypoint (301, any host, path and query kept).
-    http://smart.abdinghoff.org {
-    	import edge_log http
-    	handle /.well-known/acme-challenge/* {
-    		reverse_proxy ${cfg.homeAssistant.address}:80
-    	}
-    	handle {
-    		redir https://{host}{uri} permanent
-    	}
-    }
-
+    # :80 is redirected like Traefik's web entrypoint (301, any host, path and query kept).
     http:// {
     	import edge_log http
     	redir https://{host}{uri} permanent

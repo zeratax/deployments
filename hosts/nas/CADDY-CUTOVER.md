@@ -10,8 +10,11 @@ Traefik stopped; Traefik and the crowdsec container are stopped with restart `no
 the CAPI credentials must live under `data_dir` (the new module's sandbox), `crowdsecurity/syslog-logs`
 (+ dateparse/geoip) is needed or no Caddy line passes s00-raw, the script now finds `caddy`/`openssl`
 itself, and the VM test needed pebble 2.10's `-dnsserver` and lego's split propagation options.
-**Still open:** the Fritz!Box
-port 80 forward, security-watch/home-briefing (they still probe Traefik's `:8090`), and step 10.
+**Later the same evening:** Home Assistant moved to **plain HTTP on 8123, LAN-only** (Jona): Caddy holds the
+only cert and proxies `https://smart.abdinghoff.org` (443) and `https://smart.abdinghoff.org:8123` (the Fritz!Box
+now forwards 80 and 8123 to the NAS; the 8123 site keeps companion apps working until they drop the port) to
+`http://192.168.178.181:8123`. HA's Let's Encrypt add-on and its Sunday restart are off, so the HTTP-01 passthrough
+below (decision 5, step 9) is gone. security-watch and home-briefing were ported to Caddy. **Still open:** step 10.
 
 - `./caddy.nix`: Caddy, the ACME certs, the edge sites behind a gate (not imported yet).
 - `./crowdsec.nix`: CrowdSec engine + LAPI + firewall bouncer (not imported yet, goes in with caddy.nix).
@@ -228,7 +231,8 @@ disappear); home-briefing `nashealth.py` probes `http://localhost:8090` as "trae
 
 ### HA config (Jona; not applied by anyone else)
 
-> **Done 2026-12-05, and the YAML below does not work any more:** since HA 2026.8 the `http:` settings live in
+> **Superseded the same day: HA now serves plain HTTP on 8123 (no cert), see the top.** It was first done like this,
+> **and the YAML below does not work any more:** since HA 2026.8 the `http:` settings live in
 > `.storage/http` and YAML keys are ignored. They were set in the UI-equivalent way instead: WebSocket
 > `http/config/configure` (the stored config plus `use_x_forwarded_for: true`, `trusted_proxies: [192.168.178.161]`),
 > HA restarts itself, then `http/config/promote` within 5 minutes (else it reverts). The `http:` block was removed

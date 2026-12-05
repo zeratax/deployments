@@ -119,16 +119,15 @@ with subtest("brotli matcher: 403 on the listed host only"):
     body = json.loads(wan("-X POST -H 'Content-Encoding: br' --data x https://photos.abdinghoff.org/api/x", "photos.abdinghoff.org"))
     assert body["port"] == 2283 and body["ce"] == "br", body
 
-with subtest(":80: 301 to https for any host (path and query kept), HA's HTTP-01 passed through"):
+with subtest(":80: 301 to https for any host (path and query kept), no ACME passthrough to HA"):
     for h in ALL + ["unknown.example"]:
         out = acme.succeed(f"curl -s -o /dev/null -w '%{{http_code}} %{{redirect_url}}' -H 'Host: {h}' 'http://{nas_ip}/a/b?c=d'")
         assert out == f"301 https://{h}/a/b?c=d", (h, out)
-    out = acme.succeed(f"curl -s -H 'Host: smart.abdinghoff.org' http://{nas_ip}/.well-known/acme-challenge/tok123")
-    assert out == "ha-challenge:/.well-known/acme-challenge/tok123", out
-    out = acme.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Host: media.dmnd.sh' http://{nas_ip}/.well-known/acme-challenge/tok123")
-    assert out == "301", out
+    for h in ["smart.abdinghoff.org", "media.dmnd.sh"]:
+        out = acme.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Host: {h}' http://{nas_ip}/.well-known/acme-challenge/tok123")
+        assert out == "301", (h, out)
 
-with subtest("Home Assistant: 443 -> HA's own TLS on 8123, verified under its real name, websockets"):
+with subtest("Home Assistant: 443 -> HA over plain HTTP on 8123 (LAN), Host kept, websockets"):
     body = json.loads(wan("https://smart.abdinghoff.org/api/websocket", "smart.abdinghoff.org"))
     assert body["port"] == 8123 and body["host"] == "smart.abdinghoff.org", body
     assert body["xff"] == acme_ip and body["xfp"] == "https", body
@@ -136,7 +135,8 @@ with subtest("Home Assistant: 443 -> HA's own TLS on 8123, verified under its re
     body = json.loads(acme.succeed(
         f"curl -sS --max-time 30 --cacert {ROOT} --resolve smart.abdinghoff.org:8123:{nas_ip} "
         "https://smart.abdinghoff.org:8123/api/websocket"))
-    assert body["port"] == 8123 and body["host"] == "smart.abdinghoff.org", body
+    # Plain HTTP upstream: the client's Host passes through unchanged, port included.
+    assert body["port"] == 8123 and body["host"] == "smart.abdinghoff.org:8123", body
     assert body["xff"] == acme_ip and body["xfp"] == "https", body
     nas.succeed("test -s /var/log/caddy/smart-8123.edge.log")
     ws = acme.execute(
@@ -144,15 +144,6 @@ with subtest("Home Assistant: 443 -> HA's own TLS on 8123, verified under its re
         "-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' "
         "-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://smart.abdinghoff.org/api/websocket")[1]
     assert "101" in ws.splitlines()[0] and "X-Echo-Port: 8123" in ws, ws
-    # Caddy really verifies the upstream: HA with an untrusted cert gives 502, not a page.
-    ha.succeed("systemctl start fake-ha-untrusted.service")
-    ha.wait_for_open_port(8123)
-    code = wan("-o /dev/null -w '%{http_code}' https://smart.abdinghoff.org/api/", "smart.abdinghoff.org")
-    assert code == "502", code
-    ha.succeed("systemctl start fake-ha.service")
-    ha.wait_for_open_port(8123)
-    body = json.loads(wan("https://smart.abdinghoff.org/api/", "smart.abdinghoff.org"))
-    assert body["port"] == 8123, body
 
 with subtest("zellij :8083: LAN, tailnet and loopback only (403 for the internet)"):
     code = acme.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' http://{nas_ip}:8083/")

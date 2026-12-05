@@ -145,13 +145,13 @@ preflight() {
       die "$h: nothing answers on 127.0.0.1:$p"
     fi
   done
-  # HA: its own TLS on 8123, verified under the name Caddy will expect (tls_server_name).
-  curl -s -m 10 -o /dev/null --resolve "smart.abdinghoff.org:8123:$HA" https://smart.abdinghoff.org:8123/manifest.json \
-    || die "HA does not answer https://smart.abdinghoff.org:8123 at $HA with a valid cert"
+  # HA: plain HTTP on 8123, LAN-only, since 2026-12-05 (Caddy holds the only cert).
+  curl -s -m 10 -o /dev/null -H 'Host: smart.abdinghoff.org' "http://$HA:8123/manifest.json" \
+    || die "HA does not answer http://$HA:8123"
   # Does HA accept X-Forwarded-For from the NAS? 400 = use_x_forwarded_for/trusted_proxies missing.
   local hacode
   hacode=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 192.0.2.1' \
-    --resolve "smart.abdinghoff.org:8123:$HA" https://smart.abdinghoff.org:8123/manifest.json || true)
+    -H 'Host: smart.abdinghoff.org' "http://$HA:8123/manifest.json" || true)
   if [ "$hacode" != 200 ]; then
     warn "HA answers $hacode to a forwarded request from $NAS_LAN: its http: config lacks use_x_forwarded_for/trusted_proxies (runbook, HA step). https://smart.abdinghoff.org (443) will answer 400 until then; :8123 is unaffected."
   fi
@@ -316,7 +316,7 @@ verify() {
   done
   echo "HA via 443 /manifest.json: $(https_code smart.abdinghoff.org /manifest.json)"
   echo ":80 media redirect: $(curl -s -m 5 -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: media.dmnd.sh' 'http://127.0.0.1/x?y')"
-  echo ":80 HA challenge path -> HA: $(curl -s -m 5 -o /dev/null -w '%{http_code}' -H 'Host: smart.abdinghoff.org' http://127.0.0.1/.well-known/acme-challenge/probe) (404 from HA's side is fine; 301 is not)"
+  echo "HA direct on the LAN, http://$HA:8123/manifest.json: $(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://$HA:8123/manifest.json")"
   echo ":8083 from loopback: $(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8083/) (502 while zellij web is not running)"
   # Through the Fritz!Box (hairpin to the public IPv4), like a client outside would.
   local pub
@@ -339,7 +339,7 @@ rollback() {
   note "rollback to Traefik"
   [ -e "$W/restart-policies.txt" ] || warn "$W/restart-policies.txt missing: restoring unless-stopped"
   to_traefik
-  note "done. If the Fritz!Box already forwards 80 to the NAS: point it back to HA ($HA) before Sunday 04:00 (HA's HTTP-01 renewal), runbook § Rollback."
+  note "done. Home Assistant has had no route via Traefik since 2026-12-05 (plain HTTP on the LAN only): it stays reachable at http://$HA:8123 on the LAN."
   note "nas-watchdog: put traefik back into CRITICAL_CONTAINERS if you took it out."
 }
 

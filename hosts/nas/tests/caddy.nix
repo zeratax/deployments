@@ -2,8 +2,8 @@
 # internet. Three VMs:
 #   acme: pebble (fake Let's Encrypt) + pebble-challtestsrv (DNS for the DNS-01 TXT records, every
 #         name resolves to the NAS), and the "internet" client.
-#   ha:   a fake Home Assistant (HTTPS on 8123 with a cert for smart.abdinghoff.org from a test CA,
-#         HTTP-01 answers on :80), and a LAN client (192.168.178.50).
+#   ha:   a fake Home Assistant (plain HTTP on 8123, an ACME-answering :80 the NAS must not use),
+#         and a LAN client (192.168.178.50).
 #   nas:  the two modules, stub backends on the production ports, nas.notify via fake-ha.
 # What it proves and what it cannot: ../TESTS.md. The test script is ./caddy.py.
 { pkgs, inputs }:
@@ -185,14 +185,11 @@ pkgs.testers.runNixOSTest {
           80
           8123
         ];
+        # HA serves plain HTTP on 8123 since 2026-12-05 (LAN-only, no cert of its own). Its :80
+        # answers ACME paths, so the test can prove the NAS no longer passes them through.
         systemd.services.fake-ha = {
           wantedBy = [ "multi-user.target" ];
-          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 0.0.0.0 80 8123:${tlsFixtures}/ha.pem:${tlsFixtures}/ha.key";
-        };
-        # The same HA with a cert the NAS does not trust: Caddy must refuse the upstream (502).
-        systemd.services.fake-ha-untrusted = {
-          conflicts = [ "fake-ha.service" ];
-          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 0.0.0.0 80 8123:${tlsFixtures}/zellij.pem:${tlsFixtures}/zellij.key";
+          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 0.0.0.0 80 8123";
         };
         environment.systemPackages = [ pkgs.curl ];
       };
