@@ -25,8 +25,14 @@
     ./immich.nix # native Immich (IMMICH-CUTOVER.md)
     ./paperless.nix # native Paperless (PAPERLESS-CUTOVER.md)
     ./archive-browser.nix # production archive-browser (module from the archive-browser flake)
+    ./caddy.nix # the edge, replacing the Traefik container (CADDY-CUTOVER.md)
+    ./crowdsec.nix
     ./cutover.nix # ownership list, first-boot units and helper (installer RUNBOOK)
   ];
+
+  # Production certs (staging issued 7/8 on 12-05); HSTS one day while the new edge settles (Jona, 12-05).
+  nas.caddy.acme.staging = false;
+  nas.caddy.hstsMaxAge = 86400;
 
   nixpkgs.overlays = [ (import ../../pkgs/overlay.nix) ];
   nixpkgs.config.allowUnfree = true;

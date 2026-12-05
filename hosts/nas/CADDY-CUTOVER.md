@@ -1,7 +1,17 @@
 # Traefik (container) → native Caddy + CrowdSec, Home Assistant behind it (STAGE-B row 3)
 
 Prepared 2026-11-11 against the live box (read-only inventory below), nixpkgs-nas `f4a03c0`:
-Caddy 2.11.9, lego 5.5.1, CrowdSec 1.8.1, crowdsec-firewall-bouncer 0.0.38. Nothing is live yet.
+Caddy 2.11.9, lego 5.5.1, CrowdSec 1.8.1, crowdsec-firewall-bouncer 0.0.38.
+
+**Done 2026-12-05** on nixpkgs-nas `c555305` (lego 5.6.0, CrowdSec 1.8.2): steps 1–8. Staging issued 7 of
+8 (smart: LE's secondary validation saw NXDOMAIN once), production all 8. Window: Caddy served 12 s after
+Traefik stopped; Traefik and the crowdsec container are stopped with restart `no`. Decisions (Jona): HSTS
+1 day for now (`nas.caddy.hstsMaxAge = 86400`), brotli block dropped. Found on the real box and fixed:
+the CAPI credentials must live under `data_dir` (the new module's sandbox), `crowdsecurity/syslog-logs`
+(+ dateparse/geoip) is needed or no Caddy line passes s00-raw, the script now finds `caddy`/`openssl`
+itself, and the VM test needed pebble 2.10's `-dnsserver` and lego's split propagation options.
+**Still open:** the Fritz!Box
+port 80 forward, security-watch/home-briefing (they still probe Traefik's `:8090`), and step 10.
 
 - `./caddy.nix`: Caddy, the ACME certs, the edge sites behind a gate (not imported yet).
 - `./crowdsec.nix`: CrowdSec engine + LAPI + firewall bouncer (not imported yet, goes in with caddy.nix).
@@ -218,7 +228,13 @@ disappear); home-briefing `nashealth.py` probes `http://localhost:8090` as "trae
 
 ### HA config (Jona; not applied by anyone else)
 
-In `/config/configuration.yaml`, the existing `http:` block gets two keys (keep the existing ones):
+> **Done 2026-12-05, and the YAML below does not work any more:** since HA 2026.8 the `http:` settings live in
+> `.storage/http` and YAML keys are ignored. They were set in the UI-equivalent way instead: WebSocket
+> `http/config/configure` (the stored config plus `use_x_forwarded_for: true`, `trusted_proxies: [192.168.178.161]`),
+> HA restarts itself, then `http/config/promote` within 5 minutes (else it reverts). The `http:` block was removed
+> from `configuration.yaml`. In the UI: Settings → System → Network.
+
+Originally planned: in `/config/configuration.yaml`, the existing `http:` block gets two keys (keep the existing ones):
 
 ```yaml
 http:
