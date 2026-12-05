@@ -23,7 +23,7 @@
 #   share root trips tmpfiles' unsafe-path-transition check.
 # - Postgres is the shared one (immich.nix): database and role `paperless`, peer auth over the
 #   socket. Redis is the module's own instance (unix socket). Gotenberg is the module's, on loopback
-#   3011 (jellystat's container has 3000). Tika is a CONTAINER (apache/tika 3.2.3.0-full, pinned by
+#   3011 (jellystat's container has 3000). Tika is a CONTAINER (apache/tika 3.4.0.0-full, pinned by
 #   digest, 127.0.0.1:9998 only), not nixpkgs' 2.9.3: that one is EOL and affected by CVE-2025-66516
 #   (critical XXE), and nixpkgs has no 3.x. `configureTika` is off; the endpoints are set below.
 # - Secrets: PAPERLESS_SECRET_KEY (same key as the container: sessions, signed values) and
@@ -37,6 +37,7 @@
   config,
   lib,
   pkgs,
+  inputs,
   ...
 }:
 let
@@ -95,7 +96,7 @@ in
   # brotli-block.yml on the strength of it (CVE-2026-111497, fixed in 1.2.1).
   assertions = [
     {
-      assertion = cfg.package.version == "3.3.4" && config.services.postgresql.package.psqlSchema == "18";
+      assertion = cfg.package.version == "3.5.1" && config.services.postgresql.package.psqlSchema == "18";
       message = "Paperless/postgres changed: dump first, then bump this deliberately (PAPERLESS-CUTOVER.md).";
     }
     {
@@ -163,6 +164,9 @@ in
       ];
       PAPERLESS_CONSUMER_IGNORE_DIRS = [ "#recycle" ];
       PAPERLESS_CSRF_TRUSTED_ORIGINS = "https://paperless.abdinghoff.org";
+      # Since 3.5 a set PAPERLESS_URL (`domain`) narrows the default `*` to that name + localhost;
+      # 127.0.0.1 keeps loopback probes by IP working. The proxy passes the public Host through.
+      PAPERLESS_ALLOWED_HOSTS = "paperless.abdinghoff.org,localhost,127.0.0.1";
       # Traefik's address on its docker network: the X-Forwarded-For it sets is trusted. All of
       # docker's private range, not the traefik network's own subnet: that subnet is only known
       # from the live box (`docker network inspect`) and is not read here. Paperless is reachable
@@ -183,6 +187,11 @@ in
   # docker-compose.sqlite-tika.yml), minus Tika.
   services.gotenberg = {
     enable = true;
+    # Gotenberg 8: 9 rejects the `pdfa` field Paperless 3.5.1 sends on every office conversion (400,
+    # caught by tests/paperless.py). The 8.36.0 recipe, built against today's chromium/libreoffice.
+    package = pkgs.callPackage "${inputs.nixpkgs-gotenberg8}/pkgs/by-name/go/gotenberg/package.nix" {
+      buildGo126Module = pkgs.buildGoModule;
+    };
     port = gotenbergPort;
     chromium.disableJavascript = true;
     extraArgs = [ "--chromium-allow-list=^file:///tmp/.*" ];
@@ -197,7 +206,7 @@ in
   virtualisation.oci-containers = {
     backend = "docker";
     containers.tika = {
-      image = "apache/tika:3.2.3.0-full@sha256:21d8052de04e491ccf66e8680ade4da6f3d453a56d59f740b4167e54167219b7";
+      image = "apache/tika:3.4.0.0-full@sha256:33d96e4c936b4bc716e9ca310a2e8d93f609be55571e9f777ae247e85462306f";
       ports = [ "127.0.0.1:${toString tikaPort}:9998" ];
       extraOptions = [
         "--cap-drop=ALL"

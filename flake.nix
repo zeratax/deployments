@@ -8,6 +8,12 @@
     # NAS updates (`nix flake update nixpkgs-nas`) must not drag navi's/surface's unstable
     # overlay along, and bumping those must not move the NAS. Same branch, separate pin.
     nixpkgs-nas.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Only the Gotenberg 8 recipe (hosts/nas/paperless.nix), built with nixpkgs-nas: Gotenberg 9
+    # renamed the `pdfa` form field Paperless 3.5 still sends. Drop once Paperless speaks 9.
+    nixpkgs-gotenberg8 = {
+      url = "github:NixOS/nixpkgs/f4a03c008967841f2a0b3cb7c436fc6fc31671f6";
+      flake = false;
+    };
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
 
     disko = {

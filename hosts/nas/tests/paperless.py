@@ -86,7 +86,7 @@ with subtest("tika (container, 3.x) and gotenberg (native) run from the start, o
     machine.wait_for_open_port(9998, timeout=300)
     machine.wait_for_open_port(3011, timeout=300)
     machine.wait_until_succeeds("curl -sf http://127.0.0.1:3011/health | grep -q up", timeout=300)
-    machine.wait_until_succeeds("curl -sf http://127.0.0.1:9998/version | grep -q 'Apache Tika 3\\.2\\.3'", timeout=300)
+    machine.wait_until_succeeds("curl -sf http://127.0.0.1:9998/version | grep -q 'Apache Tika 3\\.4\\.0'", timeout=300)
     # nixpkgs' tika 2.9.3 (CVE-2025-66516) is not in the system at all
     machine.fail("systemctl cat tika.service")
     machine.fail("ls /etc/systemd/system | grep -x tika.service")
@@ -259,5 +259,5 @@ with subtest("a restart does not migrate again"):
     machine.wait_until_succeeds(
         "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:28981/accounts/login/ | grep -qx 200", timeout=300
     )
-    assert machine.succeed("cat /var/lib/paperless/src-version").strip() == "3.3.4"
+    assert machine.succeed("cat /var/lib/paperless/src-version").strip() == "3.5.1"
     assert stat("/var/lib/paperless").startswith("paperless:users 700"), stat("/var/lib/paperless")

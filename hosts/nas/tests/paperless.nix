@@ -6,15 +6,15 @@
 # view of the result. The real-dump rehearsal is in ../PAPERLESS-CUTOVER.md. Script: ./paperless.py.
 { pkgs, inputs }:
 let
-  # The Tika container the NAS runs (apache/tika 3.2.3.0-full, ../paperless.nix), loaded into the VM's
+  # The Tika container the NAS runs (apache/tika 3.4.0.0-full, ../paperless.nix), loaded into the VM's
   # docker offline: the VM has no network, so the image is fetched at build time. The tag is what
   # `docker load` knows it by; the digest pin in ../paperless.nix is replaced by it here (a loaded
   # image has no registry digest to resolve), which is the one thing this test cannot prove.
   tikaImage = pkgs.dockerTools.pullImage {
     imageName = "apache/tika";
-    imageDigest = "sha256:21d8052de04e491ccf66e8680ade4da6f3d453a56d59f740b4167e54167219b7";
-    finalImageTag = "3.2.3.0-full";
-    sha256 = "sha256-PohMKD1EUZHuiiDc1D1VTttD5PY1AP8k2QQHOr9dhyw=";
+    imageDigest = "sha256:33d96e4c936b4bc716e9ca310a2e8d93f609be55571e9f777ae247e85462306f";
+    finalImageTag = "3.4.0.0-full";
+    sha256 = "sha256-P194W0FIzi7fY98Qi0iqQ+muoSFKiq5R5ioDMKKHoho=";
   };
   # Built here, not downloaded: every probe word is unique, so a hit can only come from that file.
   font = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
@@ -59,6 +59,7 @@ pkgs.testers.runNixOSTest {
         ../samba.nix # the Paperless share as Jona and the scanner use it
         (import ./fake-ha.nix { inherit inputs; }) # nas.notify, sops without a host key
       ];
+      _module.args.inputs = inputs; # ../paperless.nix builds Gotenberg 8 from inputs.nixpkgs-gotenberg8
       system.stateVersion = lib.mkForce "26.11"; # selects the postgres major the NAS gets
       time.timeZone = "Europe/Berlin";
 
@@ -68,7 +69,7 @@ pkgs.testers.runNixOSTest {
 
       # The Tika container, from the store instead of the registry.
       virtualisation.oci-containers.containers.tika = {
-        image = lib.mkForce "apache/tika:3.2.3.0-full";
+        image = lib.mkForce "apache/tika:3.4.0.0-full";
         imageFile = tikaImage;
       };
 

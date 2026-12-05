@@ -40,7 +40,7 @@ in
   assertions = [
     {
       assertion =
-        config.services.immich.package.version == "3.3.6"
+        config.services.immich.package.version == "3.4.2"
         && config.services.postgresql.package.psqlSchema == "18"
         && config.services.postgresql.package.pkgs.vectorchord.version == "1.1.1";
       message = "Immich/postgres/vchord changed: dump first, then bump this deliberately (services/immich.md).";
