@@ -99,14 +99,11 @@ in
 
   # The ports the containers publish. Over IPv4 docker's DNAT bypasses INPUT, but over IPv6 the
   # userland docker-proxy listens in the host namespace, so the traffic goes through INPUT and
-  # nixos-fw would drop it: the AAAA / Fritz!Box pinhole (::155) path to Traefik would break. UGOS had
-  # no firewall, so this keeps step-A reachability identical.
+  # nixos-fw would drop it. UGOS had no firewall, so this keeps step-A reachability identical.
+  # 80/443/8083 are native Caddy's since 2026-12-05 (caddy.nix opens them); Traefik and its
+  # dashboard (8090) are gone.
   networking.firewall = {
     allowedTCPPorts = [
-      80 # traefik
-      443
-      8090 # traefik dashboard
-      8083 # traefik -> zellij web
       8080 # gluetun: qBittorrent
       8085 # gluetun: SABnzbd
       9696 # prowlarr

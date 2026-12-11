@@ -14,7 +14,9 @@ itself, and the VM test needed pebble 2.10's `-dnsserver` and lego's split propa
 only cert and proxies `https://smart.abdinghoff.org` (443) and `https://smart.abdinghoff.org:8123` (the Fritz!Box
 now forwards 80 and 8123 to the NAS; the 8123 site keeps companion apps working until they drop the port) to
 `http://192.168.178.181:8123`. HA's Let's Encrypt add-on and its Sunday restart are off, so the HTTP-01 passthrough
-below (decision 5, step 9) is gone. security-watch and home-briefing were ported to Caddy. **Still open:** step 10.
+below (decision 5, step 9) is gone. security-watch and home-briefing were ported to Caddy.
+
+**Step 10, 2026-12-12 (first part):** traefik + crowdsec containers and images removed, Traefik's firewall ports and Paperless trusting the docker range dropped. **The rollback below no longer works.** Still open (Jona): the Traefik/CrowdSec data directories, the inert labels and `traefik` docker network, the gate, the stale `zellij.dmnd.sh` record.
 
 - `./caddy.nix`: Caddy, the ACME certs, the edge sites behind a gate (not imported yet).
 - `./crowdsec.nix`: CrowdSec engine + LAPI + firewall bouncer (not imported yet, goes in with caddy.nix).

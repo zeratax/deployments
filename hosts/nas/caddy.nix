@@ -398,9 +398,9 @@ in
         };
       });
 
-    # Real client IPs for Paperless: Caddy connects from loopback, Traefik from the docker range
-    # (kept until Traefik is gone, for the rollback).
-    services.paperless.settings.PAPERLESS_TRUSTED_PROXIES = lib.mkForce "127.0.0.1,::1,172.16.0.0/12";
+    # Real client IPs for Paperless: Caddy connects from loopback (Traefik and its docker range are
+    # gone since 2026-12-12).
+    services.paperless.settings.PAPERLESS_TRUSTED_PROXIES = lib.mkForce "127.0.0.1,::1";
 
     # docker.nix opens these too while Traefik publishes them; they stay Caddy's afterwards.
     networking.firewall.allowedTCPPorts = [
