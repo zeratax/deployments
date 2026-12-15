@@ -8,9 +8,13 @@ LV1 = "/dev/mapper/ug_8EE69B_1764234679_pool1-volume1"
 LV2 = "/dev/mapper/ug_8EE69B_1764613608_pool2-volume1"
 VG1 = "ug_8EE69B_1764234679_pool1"
 VG2 = "ug_8EE69B_1764613608_pool2"
-POOL_MOUNTS = ["volume1.mount", "home.mount", "volume2.mount"]
+NVME_HOME_MOUNT = "home-jonaa.mount"  # pool2's @home/jonaa, mounted inside pool1's /home
+POOL_MOUNTS = ["volume1.mount", "home.mount", NVME_HOME_MOUNT, "volume2.mount"]
 USB_MOUNT = "mnt-tier1\\x2dbackup.mount"
-MOUNT_POINTS = ["/volume1", "/home", "/volume2"]
+MOUNT_POINTS = ["/volume1", "/home", "/home/jonaa", "/volume2"]
+STUB = "/volume1/@home/jonaa"  # jonaa's home on pool1: the empty mount point under /home/jonaa
+POOL1_UUID = "61f5bbb2-4833-496b-875c-7758e10f8910"
+POOL2_UUID = "b5b06d4e-7faf-427e-a517-2646c340ce1a"
 SHARE_ROOTS = [
     f"/volume1/{s}" for s in ["Media", "Archive", "Paperless", "Projects", "Resources", "Games"]
 ] + ["/volume2/Unsorted"]
@@ -120,7 +124,8 @@ with subtest("accounts keep the UGOS ids, container data ids stay reserved"):
     print(nas.succeed("getent group | awk -F: '$3 >= 400 && $3 < 1000 {print \"dynamic gid\", $3, $1}'"))
     nas.wait_until_succeeds("test -f /var/lib/systemd/linger/jonaa")
     dropin = nas.succeed("systemctl cat user@1000.service")
-    assert "Requisite=home.mount" in dropin and "After=home.mount volume1.mount volume2.mount" in dropin, dropin
+    assert "Requisite=home.mount home-jonaa.mount" in dropin, dropin
+    assert "After=home.mount home-jonaa.mount volume1.mount volume2.mount" in dropin, dropin
 
 with subtest("first boot without pools: nothing is mounted or created, Jona is told"):
     for m in MOUNT_POINTS + ["/mnt/tier1-backup"]:
@@ -135,7 +140,7 @@ with subtest("first boot without pools: nothing is mounted or created, Jona is t
         nas.fail(f"systemctl is-active {unit}")
         never_started(unit)
     posts = wait_posts("NAS: pool not mounted", 1)
-    assert "/volume1 /home /volume2" in posts[0]["body"]["message"], posts
+    assert "/volume1 /home /home/jonaa /volume2" in posts[0]["body"]["message"], posts
     assert posts[0]["path"] == "/api/services/notify/mobile_app_test", posts
     assert posts[0]["auth"] == "Bearer test-token", posts
 
@@ -170,7 +175,11 @@ with subtest("UGACL still set: arrays assemble in stage 2, LVs come up, the pool
     for vg in [VG1, VG2]:
         nas.wait_until_succeeds(f"test \"$(lvs --noheadings -o lv_active {vg}/volume1 | tr -d ' ')\" = active")
     for m in POOL_MOUNTS:
-        nas.wait_until_succeeds(f"systemctl is-failed {m}")
+        if m != NVME_HOME_MOUNT:
+            nas.wait_until_succeeds(f"systemctl is-failed {m}")
+    # home-jonaa.mount needs home.mount (systemd makes a mount require its parent's by itself):
+    # with that refused, its own start job is cancelled and it never gets to try.
+    nas.fail(f"systemctl is-active {NVME_HOME_MOUNT}")
     nas.succeed("journalctl -k -b | grep -q 'unknown incompat features'")
     # The USB disk is stock btrfs and mounts.
     nas.wait_for_unit(USB_MOUNT)
@@ -182,7 +191,8 @@ with subtest("UGACL still set: nothing runs on, or remounts, the empty mount poi
     state = nas.execute("systemctl is-system-running --wait")[1].strip()
     assert state in ("running", "degraded"), state
     attempts = {m: mount_attempts(m) for m in POOL_MOUNTS}
-    assert all(n == 1 for n in attempts.values()), attempts
+    assert all(n == 1 for m, n in attempts.items() if m != NVME_HOME_MOUNT), attempts
+    assert attempts[NVME_HOME_MOUNT] == 0, attempts  # its parent was refused first
     for unit in ["samba-smbd.service", "samba-nmbd.service", "samba-wsdd.service", "user@1000.service"]:
         nas.fail(f"systemctl is-active {unit}")
         never_started(unit)
@@ -222,7 +232,12 @@ with subtest("phase 4: clear the UGACL bit and mount by hand"):
     for root in SHARE_ROOTS:
         nas.wait_until_succeeds(f"test \"$(stat -c '%U:%G %a' {root})\" = 'jonaa:admin 770'")
     nas.wait_until_succeeds("test \"$(stat -c '%U:%G %a' /home/ingo)\" = 'ingo:admin 770'")
-    assert stat("/home/jonaa") == "jonaa:admin 700", stat("/home/jonaa")
+    # jonaa's home root: its own unit, once the NVMe subvolume is mounted inside /home.
+    nas.wait_until_succeeds("test \"$(stat -c '%U:%G %a' /home/jonaa)\" = 'jonaa:admin 700'")
+    nas.succeed("test \"$(findmnt -n -o FSROOT /home/jonaa)\" = /@home/jonaa")
+    nas.succeed(f"test \"$(findmnt -n -o UUID /home/jonaa)\" = {POOL2_UUID}")
+    # The HDD directory underneath, read through pool1's top level, is still the stub.
+    assert stat(STUB) == "root:root 0", stat(STUB)
     # No rule for consume: Paperless (root) owns it; SMB writes there through the installer's ACL.
     assert stat("/volume1/Paperless/consume") == "root:root 755", stat("/volume1/Paperless/consume")
     assert stat("/volume1/Media/ingo-file.txt") == "ingo:users 640"
@@ -238,15 +253,21 @@ nas.wait_for_unit("multi-user.target")
 with subtest("flag cleared: everything comes up at boot, and nobody is alerted"):
     for m in POOL_MOUNTS + [USB_MOUNT]:
         nas.wait_for_unit(m)
-    for m, fsroot in [("/volume1", "/"), ("/home", "/@home"), ("/volume2", "/")]:
+    # /home/jonaa is pool2's subvolume, mounted inside the pool1 mount /home
+    for m, fsroot, uuid in [
+        ("/volume1", "/", POOL1_UUID),
+        ("/home", "/@home", POOL1_UUID),
+        ("/home/jonaa", "/@home/jonaa", POOL2_UUID),
+        ("/volume2", "/", POOL2_UUID),
+    ]:
         nas.succeed(f"test \"$(findmnt -n -o FSROOT {m})\" = {fsroot}")
+        nas.succeed(f"test \"$(findmnt -n -o UUID {m})\" = {uuid}")
         nas.succeed(f"findmnt -n -o OPTIONS {m} | tr , '\\n' | grep -qx noatime")
-    nas.succeed("test \"$(findmnt -n -o UUID /volume1)\" = 61f5bbb2-4833-496b-875c-7758e10f8910")
-    nas.succeed("test \"$(findmnt -n -o UUID /volume2)\" = b5b06d4e-7faf-427e-a517-2646c340ce1a")
     for root in SHARE_ROOTS:
         nas.wait_until_succeeds(f"test \"$(stat -c '%U:%G %a' {root})\" = 'jonaa:admin 770'")
-    assert stat("/home/jonaa") == "jonaa:admin 700"
+    nas.wait_until_succeeds("test \"$(stat -c '%U:%G %a' /home/jonaa)\" = 'jonaa:admin 700'")
     assert stat("/home/ingo") == "ingo:admin 770"
+    assert stat(STUB) == "root:root 0", stat(STUB)  # the stub under the NVMe mount, never re-owned
     nas.wait_for_unit("user@1000.service")
     nas.wait_for_unit("samba-smbd.service")
     nas.wait_for_unit("samba-wsdd.service")
@@ -437,9 +458,12 @@ def run_cleanup(fails=False):
     """Start nas-recycle-cleanup by hand; returns what this run logged. (reset-failed first: the
     runs come within seconds of each other, systemd's start limit is 5 in 10 s.)"""
     nas.succeed("systemctl reset-failed nas-recycle-cleanup.service")
+    # A clock set back makes journald rotate and its time and invocation-id filters can then come
+    # back empty; read by cursor, which does not depend on the clock.
+    cursor = nas.succeed("journalctl -n0 --show-cursor | sed -n 's/^-- cursor: //p'").strip()
     (nas.fail if fails else nas.succeed)("systemctl start nas-recycle-cleanup.service")
-    invocation = nas.succeed("systemctl show -P InvocationID nas-recycle-cleanup.service").strip()
-    return nas.succeed(f"journalctl -o cat _SYSTEMD_INVOCATION_ID={invocation}")
+    nas.succeed("journalctl --sync")
+    return nas.succeed(f"journalctl -o cat -u nas-recycle-cleanup.service --after-cursor='{cursor}'")
 
 
 def logged(out, bin_path, rest):
@@ -477,9 +501,12 @@ def last_starts(units):
 
 with subtest("#recycle retention: 30 days from the delete (ctime), whole trees moved in wait, grace, clock"):
     requisite = nas.succeed("systemctl show -P Requisite nas-recycle-cleanup.service").split()
-    assert sorted(requisite) == ["home.mount", "volume1.mount"], requisite
+    # each bin's own filesystem: ingo's home in /home, jonaa's in the mount inside it
+    assert sorted(requisite) == ["home-jonaa.mount", "home.mount", "volume1.mount"], requisite
     assert "*-*-* 05:00:00" in nas.succeed("systemctl show -P TimersCalendar nas-recycle-cleanup.timer")
-    assert "SuccessExitStatus=SIGTERM" in nas.succeed("systemctl cat nas-recycle-cleanup.service")
+    unit = nas.succeed("systemctl cat nas-recycle-cleanup.service")
+    assert "SuccessExitStatus=SIGTERM" in unit, unit
+    assert "AssertPathIsMountPoint=/home/jonaa" in unit, unit
     # Without a clock timesyncd vouched for, the run is skipped, and not even a grace period starts.
     nas.succeed("rm -f /run/systemd/timesync/synchronized && systemctl start nas-recycle-cleanup.service")
     assert nas.succeed("systemctl show -P ConditionResult nas-recycle-cleanup.service").strip() == "no"
@@ -630,19 +657,67 @@ with subtest("an unmounted pool stays unmounted: timers, restarts and logins ref
     # /home down as well. logind gives every session scope RequiresMountsFor= on the user's
     # home (systemd built-in), so a login would mount it again: maintenance on pool1 masks
     # its mounts first, as the flag clear does. Then a login neither mounts nor waits.
+    # /home/jonaa (pool2) is mounted inside /home, so it goes first.
     nas.succeed("systemctl stop user@1000.service")
     nas.succeed("systemctl mask --runtime volume1.mount home.mount")
-    nas.succeed("umount /home")
+    nas.succeed("umount /home/jonaa /home")
     started = time.monotonic()
     nas.succeed(ssh_jonaa())
     assert time.monotonic() - started < 30, "SSH login stalled on the missing /home"
-    nas.fail("systemctl is-active user@1000.service")  # Requisite=home.mount
-    for m in ["/volume1", "/home"]:
+    nas.fail("systemctl is-active user@1000.service")  # Requisite=home.mount home-jonaa.mount
+    # The mount inside needs the one it sits in (systemd's own parent-mount dependency).
+    nas.fail(f"systemctl start {NVME_HOME_MOUNT}")
+    for m in ["/volume1", "/home", "/home/jonaa"]:
         nas.fail(f"mountpoint -q {m}")
     nas.succeed("systemctl unmask --runtime volume1.mount home.mount")
     nas.succeed("systemctl start nas-pools.target")
     nas.succeed("systemctl start samba.target user@1000.service")  # smbd, nmbd and wsdd
     nas.wait_for_unit("samba-wsdd.service")
+
+with subtest("only the NVMe mount is down: the pool1 stub stays root:root 000, jonaa's home refuses, ingo's stays up"):
+    nas.wait_for_unit(NVME_HOME_MOUNT)
+    nas.succeed("systemctl stop user@1000.service")
+    nas.succeed(f"systemctl stop {NVME_HOME_MOUNT}")
+    nas.succeed(f"systemctl mask --runtime {NVME_HOME_MOUNT}")  # no login remounts it meanwhile
+    nas.fail("mountpoint -q /home/jonaa")
+    nas.succeed("mountpoint -q /home")
+    # /home/jonaa is now the directory of pool1's @home that is only its mount point.
+    assert stat("/home/jonaa") == "root:root 0", stat("/home/jonaa")
+    nas.fail("test -e /home/jonaa/notes.txt")  # the home's files are not here
+    # nas-roots-home runs whenever /home is mounted. Its rule for /home/jonaa must not chown the
+    # stub to jonaa 0700 (then anything of jonaa's could write into the HDD): it is excluded, and
+    # nas-roots-home-jonaa (pulled in by the NVMe mount only) is skipped by its condition.
+    nas.succeed("systemctl restart nas-roots-home.service")
+    nas.succeed("systemctl restart nas-roots-home-jonaa.service")
+    assert nas.succeed("systemctl show -P ConditionResult nas-roots-home-jonaa.service").strip() == "no"
+    exec_start = nas.succeed("systemctl show -P ExecStart nas-roots-home.service")
+    assert "--prefix=/home --exclude-prefix=/home/jonaa /etc/tmpfiles.d/50-nas-roots.conf" in exec_start, exec_start
+    assert stat("/home/jonaa") == "root:root 0", stat("/home/jonaa")
+    assert stat("/home/ingo") == "ingo:admin 770", stat("/home/ingo")
+    # Control: the same rules without the exclude do take the stub, so the assertion above has teeth.
+    nas.succeed("systemd-tmpfiles --create --prefix=/home /etc/tmpfiles.d/50-nas-roots.conf")
+    assert stat("/home/jonaa") == "jonaa:admin 700", stat("/home/jonaa")
+    nas.succeed("chown 0:0 /home/jonaa && chmod 0000 /home/jonaa")
+    # The user manager refuses (Requisite=home-jonaa.mount), a login neither mounts nor waits.
+    nas.fail("systemctl start user@1000.service")
+    started = time.monotonic()
+    nas.succeed(ssh_jonaa())
+    assert time.monotonic() - started < 30, "SSH login stalled on the missing NVMe mount"
+    nas.fail("systemctl is-active user@1000.service")
+    nas.fail("mountpoint -q /home/jonaa")
+    # smbd needs pool1 only: jonaa's personal_folder lands on the stub (access denied), the
+    # rest of the box carries on.
+    nas.succeed("systemctl is-active samba-smbd.service")
+    check_denied("jonaa", "personal_folder")
+    nas.succeed(smb("ingo", "personal_folder", "ls"))
+    nas.succeed(smb("jonaa", "Media", "ls"))
+    # Back: the mount, then jonaa's root rule through nas-roots-home-jonaa, the manager.
+    nas.succeed(f"systemctl unmask --runtime {NVME_HOME_MOUNT}")
+    nas.succeed(f"systemctl start {NVME_HOME_MOUNT}")
+    nas.wait_until_succeeds("test \"$(stat -c '%U:%G %a' /home/jonaa)\" = 'jonaa:admin 700'")
+    assert stat(STUB) == "root:root 0", stat(STUB)
+    nas.succeed("systemctl start user@1000.service")
+    nas.succeed(smb("jonaa", "personal_folder", "ls"))
 
 with subtest("notify: a failing unit reports itself to Home Assistant"):
     nas.succeed("touch /volume2/@btrbk")  # a file where btrbk-pool2 wants its snapshot dir
@@ -660,8 +735,8 @@ with subtest("btrbk: snapshots into @btrbk"):
     assert stat("/volume2/@btrbk") == "root:admin 750"
     newest = {}
     for pool, names in [
-        ("/volume1", ["Archive", "Paperless", "Projects", "Resources", "Games", "home-jonaa", "home-ingo"]),
-        ("/volume2", ["pool2", "Unsorted"]),
+        ("/volume1", ["Archive", "Paperless", "Projects", "Resources", "Games", "home-ingo"]),
+        ("/volume2", ["pool2", "Unsorted", "home-jonaa"]),
     ]:
         for name in names:
             # at least one: the daily timer may also fire if the test runs over 00:00 UTC
@@ -671,12 +746,20 @@ with subtest("btrbk: snapshots into @btrbk"):
                 nas.succeed(f"btrfs subvolume show {snap} | grep -q 'Flags:.*readonly'")
             newest[name] = snaps[-1]
     nas.fail("ls -d /volume1/@btrbk/Media.*")
+    nas.fail("ls -d /volume1/@btrbk/home-jonaa.*")  # jonaa's home is a pool2 snapshot now
     nas.succeed(f"test -f {newest['Archive']}/readme.txt")
     nas.succeed(f"test -f {newest['home-jonaa']}/notes.txt")
     nas.succeed(f"test -f {newest['pool2']}/docker/stack/compose.yaml")
     nas.succeed(f"test -f {newest['Unsorted']}/file.txt")
     # UGOS's snapshot tree is left alone.
     nas.succeed("btrfs subvolume show /volume1/@snapshot/share_folder/Archive/2026-10-31 | grep -q 'Flags:.*readonly'")
+    # The home keeps 30 days on pool2 (pool2's own default is 14), set in its subvolume section; the
+    # pool1 file no longer lists it and still lists ingo's.
+    pool2_conf = nas.succeed("cat /etc/btrbk/pool2.conf")
+    assert re.search(r"^subvolume /volume2/@home/jonaa\n( [^\n]*\n)*? snapshot_preserve 30d\n", pool2_conf, re.M), pool2_conf
+    assert "snapshot_preserve 14d" in pool2_conf, pool2_conf
+    pool1_conf = nas.succeed("cat /etc/btrbk/pool1.conf")
+    assert "@home/jonaa" not in pool1_conf and "subvolume @home/ingo" in pool1_conf, pool1_conf
     nas.succeed("systemctl is-active btrbk-pool1.timer btrbk-pool2.timer")
 
 with subtest("scrub: UGOS's btrfs-scrub.service, both pools in the foreground"):
@@ -713,7 +796,7 @@ with subtest("a dead md1 member: md1 starts degraded in stage 2, pool1 mounts, o
     # it: what a disk that died while the box was off leaves behind. udev is held so it
     # can't reassemble md1 in between.
     nas.succeed("systemctl stop samba-smbd.service samba-nmbd.service user@1000.service")
-    nas.succeed("umount /home /volume1")
+    nas.succeed("umount /home/jonaa /home /volume1")
     nas.succeed(f"vgchange -an {VG1}")
     nas.succeed("udevadm control --stop-exec-queue")
     nas.succeed("mdadm --stop /dev/md1")
@@ -724,9 +807,10 @@ with subtest("a dead md1 member: md1 starts degraded in stage 2, pool1 mounts, o
     nas.wait_until_succeeds("grep -A1 -E '^md1 : active' /proc/mdstat | grep -qF '[4/3] [UUU_]'")
     last_resort = nas.succeed("systemctl show -P ExecMainStartTimestampMonotonic mdadm-last-resort@md1.service").strip()
     assert last_resort != "0", "md1 was not started by stage 2's mdadm-last-resort"
-    for m in ["volume1.mount", "home.mount"]:
+    for m in ["volume1.mount", "home.mount", NVME_HOME_MOUNT]:  # pool2 is up already; the NVMe home follows /home
         nas.wait_for_unit(m)
     nas.succeed("test -f /volume1/Archive/readme.txt")
+    nas.succeed("test -f /home/jonaa/notes.txt")
     stray_not_assembled()
     nas.wait_until_succeeds("journalctl -t mdadm-event | grep -q 'DegradedArray on /dev/md1'")
     # Raised in early stage 2, before network-online: the push waits for the network, retries.

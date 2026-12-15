@@ -26,8 +26,10 @@
     # 8234 / 5173 are opened in network.nix, with the other LAN ports.
     port = 8234;
     uiPort = 5173;
+    # /home/jonaa, not /home: the units run with HOME=/home/jonaa and a script under ~/projects,
+    # and that is the NVMe mount, which pool1's /home being up says nothing about.
     requiredMounts = [
-      "/home"
+      "/home/jonaa"
       "/volume1"
       "/volume2"
     ];

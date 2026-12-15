@@ -43,8 +43,9 @@ let
   base = {
     unitConfig = {
       ConditionUser = user;
-      RequiresMountsFor = [ "/home" "/volume2" ];
-      AssertPathIsMountPoint = [ "/home" "/volume2" ];
+      # /home/jonaa: the vault lives in jonaa's home, the NVMe mount inside pool1's /home.
+      RequiresMountsFor = [ "/home/jonaa" "/volume2" ];
+      AssertPathIsMountPoint = [ "/home/jonaa" "/volume2" ];
     };
   };
 in

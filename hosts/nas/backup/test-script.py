@@ -25,7 +25,7 @@ DIRECT_STATE = "/volume2/docker/restic/offsite-direct.state"
 DIRECT_COMPLETE = "/volume2/docker/restic/offsite-direct.complete"
 DIRECT_FIRST = "/volume2/docker/restic/offsite-direct.first-start"
 BOX_REPO = "/home/u628131-sub2/restic-offsite"  # the Storage Box's repo, seen from inside the VM
-MAIN_PATHS = ["/volume1/@home/jonaa", "/volume1/Media/Photos", "/volume1/Paperless", "/volume2/docker"]
+MAIN_PATHS = ["/volume2/@home/jonaa", "/volume1/Media/Photos", "/volume1/Paperless", "/volume2/docker"]
 # the irreplaceable trees in upload order, smallest first (sets.sh)
 TREES = ["/volume1/Resources", "/volume1/Games/Saves", "/volume1/Archive/tm-geoshots", "/volume1/Projects"]
 
@@ -267,11 +267,11 @@ with subtest("fake NAS layout on mounted pools"):
         EOF
 
         # main set
-        mkdir -p /volume1/@home/jonaa/docs /volume1/@home/jonaa/projects/app/node_modules/pkg
-        mkdir -p '/volume1/@home/jonaa/#recycle' /volume1/Media/Photos /volume1/Paperless
-        echo note > /volume1/@home/jonaa/docs/note.txt
-        echo skip > /volume1/@home/jonaa/projects/app/node_modules/pkg/skip.js
-        echo gone > '/volume1/@home/jonaa/#recycle/gone.txt'
+        mkdir -p /volume2/@home/jonaa/docs /volume2/@home/jonaa/projects/app/node_modules/pkg
+        mkdir -p '/volume2/@home/jonaa/#recycle' /volume1/Media/Photos /volume1/Paperless
+        echo note > /volume2/@home/jonaa/docs/note.txt
+        echo skip > /volume2/@home/jonaa/projects/app/node_modules/pkg/skip.js
+        echo gone > '/volume2/@home/jonaa/#recycle/gone.txt'
         echo jpg > /volume1/Media/Photos/img1.jpg
         echo pdf > /volume1/Paperless/doc1.pdf
         # irreplaceable set
@@ -315,7 +315,7 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
     assert main[0]["tags"] == ["scheduled"], main
     assert sorted(irr[0]["tags"]) == ["irreplaceable", "scheduled"], irr
     assert sorted(main[0]["paths"]) == sorted(
-        ["/volume1/@home/jonaa", "/volume1/Media/Photos", "/volume1/Paperless", "/volume2/docker"]
+        ["/volume2/@home/jonaa", "/volume1/Media/Photos", "/volume1/Paperless", "/volume2/docker"]
     ), main
     assert sorted(irr[0]["paths"]) == sorted(
         [
@@ -329,7 +329,7 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
     main_ls = machine.succeed(f"{RESTIC} ls {main[0]['id']}")
     irr_ls = machine.succeed(f"{RESTIC} ls {irr[0]['id']}")
     for want in (
-        "/volume1/@home/jonaa/docs/note.txt",
+        "/volume2/@home/jonaa/docs/note.txt",
         "/volume1/Media/Photos/img1.jpg",
         "/volume1/Paperless/doc1.pdf",
         "/volume2/docker/immich/compose.yml",
@@ -421,7 +421,7 @@ with subtest("the Storage Box, holding what UGOS left there"):
     ONE_OFF = one_off[0]["id"]
     JUNK = unreferenced_packs()  # what the trees that broke off had uploaded
     # A retired path group, copied long ago (the copy had no filter then).
-    machine.succeed(f"{RESTIC} backup --host NAS --tag scheduled /volume1/@home/jonaa/docs /volume1/Media/Photos")
+    machine.succeed(f"{RESTIC} backup --host NAS --tag scheduled /volume2/@home/jonaa/docs /volume1/Media/Photos")
     retired = [s for s in snapshots() if len(s["paths"]) == 2]
     assert len(retired) == 1, retired
     RETIRED_SRC = retired[0]["id"]
@@ -431,7 +431,7 @@ with subtest("the Storage Box, holding what UGOS left there"):
     # The UGOS seed of the irreplaceable set on the USB disk: per-tree snapshots.
     machine.succeed(f"{RESTIC} backup --host NAS --tag seed --tag irreplaceable /volume1/Projects")
     # A main-set night with a source missing (rc=3): only 3 of the 4 paths recorded.
-    machine.succeed(f"{RESTIC} backup --host NAS --tag scheduled /volume1/@home/jonaa /volume1/Media/Photos /volume2/docker")
+    machine.succeed(f"{RESTIC} backup --host NAS --tag scheduled /volume2/@home/jonaa /volume1/Media/Photos /volume2/docker")
     short = [s for s in snapshots() if len(s["paths"]) == 3]
     assert len(short) == 1, short
     SHORT_MAIN = short[0]["id"]

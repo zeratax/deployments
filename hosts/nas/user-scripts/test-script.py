@@ -203,7 +203,7 @@ with subtest("security-watch needs pool2, home-briefing does not"):
     machine.succeed("umount -l /volume2")  # lazy: media-encoder's node may still hold a handle
     out = uf("systemctl --user start security-watch.service 2>&1")
     assert "assertion failed" in out.lower(), out
-    u("systemctl --user start home-briefing-daily.service")  # only needs /home
+    u("systemctl --user start home-briefing-daily.service")  # only needs /home/jonaa
 
 with subtest("the uv units: nix-ld era env (no forced interpreter, a CA bundle for the uv CPython), Jellyfin ffmpeg"):
     for unit in ("archive-browser-dev-backend", "home-briefing-backend", "home-briefing-daily"):

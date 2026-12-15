@@ -26,10 +26,11 @@ pkgs.testers.runNixOSTest {
 
       virtualisation.docker.package = fakeDocker; # not enabled: only the CLI the units pick up
 
-      # Every unit asserts that /home is a mount point (pool1 @home on the NAS). Here it is the
-      # root disk, so make it one (virtualisation.fileSystems: the VM module overrides fileSystems).
-      virtualisation.fileSystems."/home" = {
-        device = "/home";
+      # Every unit asserts that /home/jonaa is a mount point (pool2's @home/jonaa inside pool1's /home
+      # on the NAS). Here it is the root disk, so make it one (virtualisation.fileSystems: the VM
+      # module overrides fileSystems).
+      virtualisation.fileSystems."/home/jonaa" = {
+        device = "/home/jonaa";
         fsType = "none";
         options = [ "bind" ];
       };

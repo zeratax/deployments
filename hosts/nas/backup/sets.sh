@@ -14,7 +14,8 @@
 # shellcheck disable=SC2034 # each script uses only some of these
 {
   SNAPSHOT_HOST=NAS
-  MAIN_SET=(/volume1/@home/jonaa /volume1/Media/Photos /volume1/Paperless /volume2/docker)
+  # jonaa's home: the pool2 subvolume mounted at /home/jonaa, read by its path on the pool2 mount
+  MAIN_SET=(/volume2/@home/jonaa /volume1/Media/Photos /volume1/Paperless /volume2/docker)
   IRREPLACEABLE=(/volume1/Resources /volume1/Games/Saves /volume1/Archive/tm-geoshots /volume1/Projects)
   IRREPLACEABLE_EXCLUDES=(--exclude '**/#recycle')
 }

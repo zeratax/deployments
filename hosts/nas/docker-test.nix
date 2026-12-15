@@ -54,9 +54,9 @@ pkgs.testers.runNixOSTest {
       virtualisation.emptyDiskImages = [ 2048 ]; # /dev/vdb = pool2
       boot.supportedFilesystems = [ "btrfs" ];
 
-      # volume1/home are mounted at boot, pool2 is not (noauto, and not even formatted yet): the
-      # first thing to prove is that docker waits for / refuses without it. (virtualisation.
-      # fileSystems: the VM module overrides fileSystems.)
+      # volume1, home and the NVMe home are mounted at boot, pool2 is not (noauto, and not even
+      # formatted yet): the first thing to prove is that docker waits for / refuses without it.
+      # (virtualisation.fileSystems: the VM module overrides fileSystems.)
       virtualisation.fileSystems = {
         "/volume1" = {
           device = "tmpfs";
@@ -64,6 +64,11 @@ pkgs.testers.runNixOSTest {
         };
         "/home" = {
           device = "/home";
+          fsType = "none";
+          options = [ "bind" ];
+        };
+        "/home/jonaa" = {
+          device = "/home/jonaa";
           fsType = "none";
           options = [ "bind" ];
         };

@@ -85,6 +85,12 @@ pkgs.testers.runNixOSTest {
           fsType = "tmpfs";
           options = [ "mode=0755" ];
         };
+        # jonaa's home is a mount of its own inside /home (users.nix's user manager needs it)
+        "/home/jonaa" = {
+          device = "tmpfs";
+          fsType = "tmpfs";
+          options = [ "mode=0755" ];
+        };
       };
 
       virtualisation = {

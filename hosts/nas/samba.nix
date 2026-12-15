@@ -218,7 +218,9 @@ in
 
       personal_folder = {
         comment = "Home Directories";
-        path = "%H"; # /home/<user>, i.e. the @home/<user> subvolume; no force user here
+        # /home/<user>, i.e. the @home/<user> subvolume (ingo's on pool1, jonaa's on pool2); no force
+        # user here
+        path = "%H";
         browseable = "yes";
         "read only" = "no";
         "valid users" = [ "@ughomeusers" ];
@@ -334,11 +336,15 @@ in
   };
 
   # README rule 4: no Samba without the data. pool1 (/volume1 + /home) is a hard
-  # precondition: it holds every share but Unsorted plus all homes. Requisite, not
+  # precondition: it holds every share but Unsorted plus ingo's home. Requisite, not
   # RequiresMountsFor: a restart must never mount a pool an admin unmounted on purpose; it
   # fails instead. pool2 is only ordered after, not required: it is a single NVMe without
   # redundancy, and if it is gone Unsorted refuses connections (guard) while the pool1
-  # shares stay reachable. The samba module already orders nmbd before smbd.
+  # shares stay reachable. The same goes for /home/jonaa (an NVMe subvolume mounted inside
+  # /home, unit home-jonaa.mount): not required, so ingo's home and the pool1 shares stay up
+  # without it, and jonaa's personal_folder then lands on the empty root-owned 000 directory
+  # underneath (access denied, nothing is written to the HDD). The samba module already orders
+  # nmbd before smbd.
   systemd.services =
     lib.genAttrs [ "samba-smbd" "samba-nmbd" ] (
       name:
@@ -350,6 +356,7 @@ in
         after = mountUnits [
           "volume1"
           "home"
+          "home-jonaa"
           "volume2"
         ];
       }

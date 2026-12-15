@@ -39,8 +39,8 @@ let
 
   nologin = pkgs.shadow; # its shellPath is /bin/nologin
 
-  # Every home lives on pool1. None may be created on the root fs when the pool is
-  # missing; storage.nix sets owner/mode once /home is mounted.
+  # ingo's home lives on pool1, jonaa's on pool2 (mounted inside /home). None may be created on
+  # the root fs when its pool is missing; storage.nix sets owner/mode once the home is mounted.
   noHome = {
     createHome = false;
   };
@@ -81,7 +81,7 @@ in
           "video"
           "render"
         ];
-        home = "/home/jonaa"; # subvolume @home/jonaa on pool1
+        home = "/home/jonaa"; # subvolume @home/jonaa on pool2 (NVMe), mounted inside pool1's /home
         shell = pkgs.bashInteractive;
         hashedPasswordFile = config.sops.secrets."jonaa-password-hash".path;
         # The user services (archive-browser, home-briefing, ...) run without a login session.
@@ -122,12 +122,15 @@ in
       };
     };
 
-  # With linger, logind starts jonaa's user manager at boot. On an unmounted /home it would
+  # With linger, logind starts jonaa's user manager at boot. On an unmounted home it would
   # come up with no units and stay that way (the UGOS boot bug), and user services would
-  # write into the empty mount point. Requisite, not RequiresMountsFor: the user manager
-  # never mounts /home or waits for it; with /home down it fails at once. (logind's session
-  # scopes require the home mount on their own, a systemd built-in, so for maintenance mask
-  # the pool's mounts: `systemctl mask --runtime volume1.mount home.mount`.)
+  # write into the empty mount point. The home is two mounts: /home (pool1) and, inside it,
+  # /home/jonaa (the NVMe subvolume); without the second, /home/jonaa is only the empty
+  # root:root 000 directory on pool1. Requisite, not RequiresMountsFor: the user manager
+  # never mounts them or waits for them; with either down it fails at once. (logind's session
+  # scopes require the home mount on their own, a systemd built-in, so for maintenance on
+  # pool1 unmount /home/jonaa, then /home, and mask the mounts:
+  # `systemctl mask --runtime volume1.mount home.mount`; /home/jonaa cannot mount without /home.)
   # After= the pools (ordering only): the user units assert those mounts, and a failed
   # assert is never retried, so the boot-time mounts must have settled first.
   # A plain, separately named drop-in: systemd.services."user@1000" would inject
@@ -136,8 +139,8 @@ in
   systemd.packages = [
     (pkgs.writeTextDir "lib/systemd/system/user@${toString uids.jonaa}.service.d/50-nas-home.conf" ''
       [Unit]
-      Requisite=home.mount
-      After=home.mount volume1.mount volume2.mount
+      Requisite=home.mount home-jonaa.mount
+      After=home.mount home-jonaa.mount volume1.mount volume2.mount
     '')
   ];
 

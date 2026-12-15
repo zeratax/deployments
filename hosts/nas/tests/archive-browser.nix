@@ -25,7 +25,7 @@ pkgs.testers.runNixOSTest {
         group = "admin";
         # As ../archive-browser.nix, but the real jellyfin-ffmpeg is only a bigger closure here.
         ffmpegPackage = pkgs.ffmpeg-headless;
-        # The NAS asserts /home /volume1 /volume2 are mount points; a VM has none of them.
+        # The NAS asserts /home/jonaa /volume1 /volume2 are mount points; a VM has none of them.
         requiredMounts = [ ];
         environment = {
           ARCHIVE_DB_PATH = "/var/lib/ab-test/archive.db";

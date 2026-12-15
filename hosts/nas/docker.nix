@@ -26,8 +26,10 @@ let
     "/volume1"
     "/volume2"
     "/home"
+    "/home/jonaa" # the NVMe subvolume inside /home: containers bind-mount paths under it
   ];
-  # volume1.mount, volume2.mount, home.mount: what the fileSystems of storage.nix turn into.
+  # volume1.mount, volume2.mount, home.mount, home-jonaa.mount: what the fileSystems of storage.nix
+  # turn into.
   poolMounts = map (p: "${utils.escapeSystemdPath p}.mount") pools;
   dataRoot = config.virtualisation.docker.daemon.settings.data-root;
 in
@@ -75,6 +77,7 @@ in
       "nas-roots-volume1.service"
       "nas-roots-volume2.service"
       "nas-roots-home.service"
+      "nas-roots-home-jonaa.service"
     ];
     unitConfig = {
       # Second guard: also fails the start when a "pool" is merely a directory on the root disk.

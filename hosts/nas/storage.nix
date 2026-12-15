@@ -1,6 +1,7 @@
-# Data pools, exactly as UGOS left them (README.md §Storage stack):
+# Data pools, as UGOS left them (README.md §Storage stack), plus one move:
 #   4× HDD p2 → md1 RAID5 → LVM → btrfs "pool1" → /volume1 (+ /home = subvol @home)
 #   SN850X p2 → md2 RAID1 (1 leg) → LVM → btrfs "pool2" → /volume2
+#                (+ /home/jonaa = subvol @home/jonaa, mounted inside pool1's /home)
 #   USB p1 → btrfs "tier1-backup" → /mnt/tier1-backup
 # Nothing here creates, formats or reshapes anything; it assembles and mounts what is
 # there. The only writes are share-root modes, snapshots, scrub repairs and the one-time
@@ -44,6 +45,11 @@ let
     # ~31 TiB without block-group-tree: mount reads every block group item off the HDDs,
     # which can outlast systemd's default 90 s and get the mount killed halfway.
     "x-systemd.mount-timeout=10min"
+  ];
+  pool2Options = [
+    "noatime"
+    poolMount
+    "x-systemd.device-timeout=2min"
   ];
 
   mountUnit = mountPoint: "${utils.escapeSystemdPath mountPoint}.mount";
@@ -159,8 +165,23 @@ let
   # Pulled in by the mount, so it must not require the mount back (not even Requisite=):
   # the two jobs would reference each other and outlive systemd's transaction GC, so any
   # transaction that merely touches the mount would start it. Ordering plus a condition.
+  rootsMounts = [
+    "/volume1"
+    "/volume2"
+    "/home"
+    "/home/jonaa" # the NVMe subvolume, mounted inside /home
+  ];
   rootsService =
     mountPoint:
+    let
+      # /home/jonaa is a mount of its own inside /home, but its rule also sits under the prefix
+      # /home, which nas-roots-home applies whenever /home is mounted, with /home/jonaa or not.
+      # Without the NVMe, /home/jonaa is the empty directory on pool1 that is only its mount
+      # point, root:root 000 so that nothing can write into the HDD there; `z` would chown it to
+      # jonaa 0700 and defeat that. So each unit leaves out the other listed mount points below
+      # its own (--exclude-prefix): those rules run only when their own mount is there.
+      nested = lib.filter (m: lib.hasPrefix "${mountPoint}/" m) rootsMounts;
+    in
     lib.nameValuePair "nas-roots-${utils.escapeSystemdPath mountPoint}" {
       description = "Owner and mode of the share/home roots on ${mountPoint}";
       wantedBy = [ (mountUnit mountPoint) ];
@@ -171,7 +192,13 @@ let
       onFailure = [ notify.onFailure ];
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${tmpfiles} --create --prefix=${mountPoint} /etc/tmpfiles.d/${rootsRules}.conf";
+        ExecStart = lib.concatStringsSep " " (
+          [
+            "${tmpfiles} --create --prefix=${mountPoint}"
+          ]
+          ++ map (m: "--exclude-prefix=${m}") nested
+          ++ [ "/etc/tmpfiles.d/${rootsRules}.conf" ]
+        );
       };
     };
 
@@ -345,22 +372,29 @@ in
         fsType = "btrfs";
         options = [ "subvolid=5" ] ++ pool1Options;
       };
+      # The homes' parent: ingo's home (@home/ingo) stays a subvolume of it on the HDDs.
       "/home" = {
         device = pool1;
         fsType = "btrfs";
-        options = [ "subvol=@home" ] ++ pool1Options; # moving homes to NVMe is a later step
+        options = [ "subvol=@home" ] ++ pool1Options;
       };
       "/volume2" = {
         device = pool2;
         fsType = "btrfs";
         # No ssd/discard=async: the kernel picks both itself on non-rotational devices that
         # support discard (md and dm pass both through), same as UGOS had them.
-        options = [
-          "subvolid=5"
-          "noatime"
-          poolMount
-          "x-systemd.device-timeout=2min"
-        ];
+        options = [ "subvolid=5" ] ++ pool2Options;
+      };
+      # jonaa's home is an NVMe subvolume (@home/jonaa, under the plain directory /volume2/@home),
+      # mounted inside pool1's /home over the empty directory @home/jonaa there. No ordering is
+      # declared here: systemd makes every mount require and follow the mounts of its parent
+      # directories by itself, so home-jonaa.mount waits for home.mount, and without /home it
+      # cannot mount at all. Without the NVMe, /home/jonaa stays that directory, root:root 000
+      # (see rootsService), so nothing can write into the HDD there.
+      "/home/jonaa" = {
+        device = pool2;
+        fsType = "btrfs";
+        options = [ "subvol=@home/jonaa" ] ++ pool2Options;
       };
       # The restic tier-1 USB disk; may be absent. The backup units are only ordered after it,
       # and backup.sh finds it by label/findmnt and mounts it itself if it is not mounted, so it
@@ -381,13 +415,7 @@ in
     systemd.tmpfiles.settings.${rootsRules} = rootsSettings;
 
     systemd.services =
-      lib.listToAttrs (
-        map rootsService [
-          "/volume1"
-          "/volume2"
-          "/home"
-        ]
-      )
+      lib.listToAttrs (map rootsService rootsMounts)
       // {
         btrbk-pool1 = btrbkOn "/volume1";
         btrbk-pool2 = btrbkOn "/volume2";
@@ -467,17 +495,18 @@ in
           after = map mountUnit [
             "/volume1"
             "/home"
+            "/home/jonaa"
             "/volume2"
           ];
           path = [ pkgs.util-linux ];
           script = ''
             missing=""
-            for mp in /volume1 /home /volume2; do
+            for mp in /volume1 /home /home/jonaa /volume2; do
               mountpoint -q "$mp" || missing="$missing $mp"
             done
             if [ -n "$missing" ]; then
               ${notify.command} "NAS: pool not mounted" \
-                "Not mounted after boot:$missing. See journalctl -b -u volume1.mount -u volume2.mount."
+                "Not mounted after boot:$missing. See journalctl -b -u volume1.mount -u volume2.mount -u home-jonaa.mount."
             fi
           '';
           serviceConfig.Type = "oneshot";
@@ -563,6 +592,7 @@ in
 
     # Snapshots, replacing UGOS's schedule (daily, keep 30). UGOS's own `@snapshot` tree is
     # left alone. Media is not snapshotted (re-downloadable, and its churn would pin space).
+    # jonaa's home is on pool2 (below); ingo's stays on pool1.
     services.btrbk.instances = {
       pool1.settings = {
         snapshot_preserve_min = "latest";
@@ -575,13 +605,13 @@ in
             Projects = { };
             Resources = { };
             Games = { };
-            "@home/jonaa".snapshot_name = "home-jonaa";
             "@home/ingo".snapshot_name = "home-ingo";
           };
         };
       };
       # pool2 is mostly plain directories (/volume2/docker is not a subvolume), so snapshot
-      # its top level. That does not descend into nested subvolumes, hence Unsorted on its own.
+      # its top level. That does not descend into nested subvolumes, hence Unsorted and jonaa's home
+      # (the NVMe subvolume at /home/jonaa) on their own. The home keeps 30 days, like the pool1 homes.
       pool2.settings = {
         snapshot_preserve_min = "latest";
         snapshot_preserve = "14d";
@@ -589,6 +619,10 @@ in
         subvolume = {
           "/volume2".snapshot_name = "pool2";
           "/volume2/Unsorted".snapshot_name = "Unsorted";
+          "/volume2/@home/jonaa" = {
+            snapshot_name = "home-jonaa";
+            snapshot_preserve = "30d";
+          };
         };
       };
     };

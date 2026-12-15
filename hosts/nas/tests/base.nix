@@ -2,13 +2,17 @@
 # recycle.nix on a replica of the NAS disk stack (README.md §Storage stack), through the
 # phase-4 story:
 #   1. first boot, no pools: provision the replica with the production ids/names/UUIDs,
-#      UGOS-style root:root leftovers and a stray array, then set the UGACL bit
+#      UGOS-style root:root leftovers and a stray array, jonaa's home as a pool2 subvolume
+#      (@home/jonaa) over the empty root:root 000 directory it leaves on pool1, then set the
+#      UGACL bit
 #   2. reboot: md/LVM come up in stage 2, the stock kernel refuses both pools, the box
 #      boots, nothing touches or remounts the empty mount points, Jona is told
 #   3. clear the bit by hand and mount: share/home roots fixed; reboot: everything up
 #   4. recycle guard, ownership normalization, Samba matrix, #recycle retention (the VM clock
 #      set back 40 days and forward again, so ctimes really age), LAN-only binding, Requisite
-#      (an unmounted pool stays unmounted), notifications, btrbk, scrub, md check
+#      (an unmounted pool stays unmounted; without the NVMe mount the pool1 stub stays root 000
+#      and jonaa's user manager and SMB home refuse while ingo's home stays up), notifications,
+#      btrbk, scrub, md check
 #   5. a dead md1 member: md1 starts degraded in stage 2, pool1 mounts, one alert
 # The test script itself is ./base.py.
 { pkgs, inputs }:
@@ -78,16 +82,14 @@ let
       echo "$s" > "$s/sub/file.txt"
     done
     btrfs subvolume create @home
-    btrfs subvolume create @home/jonaa
     btrfs subvolume create @home/ingo
-    mkdir @home/jonaa/sub
-    echo jonaa > @home/jonaa/notes.txt
-    echo doc > @home/jonaa/sub/doc.txt
     echo ingo > @home/ingo/notes.txt
-    # Mostly plain POSIX: jonaa:admin 0770; homes as measured on UGOS.
-    chown -R 1000:10 $shares @home/jonaa
+    # What the move to pool2 leaves of jonaa's home on pool1: the empty mount point for the NVMe
+    # subvolume (below), root:root 000 so that nothing can write into the HDD without that mount.
+    mkdir -m 0000 @home/jonaa
+    # Mostly plain POSIX: jonaa:admin 0770; ingo's home as measured on UGOS.
+    chown -R 1000:10 $shares
     chmod -R 0770 $shares
-    chmod 0700 @home/jonaa
     chown -R 1001:10 @home/ingo
     chmod -R 0770 @home/ingo
 
@@ -104,10 +106,6 @@ let
     echo pdf > Paperless/media/doc.pdf
     mkdir -m 0755 Media/Photos
     echo jpg > Media/Photos/img.jpg
-    mkdir -m 0755 @home/jonaa/projects
-    echo code > @home/jonaa/projects/code.txt
-    mkdir -p -m 0755 @home/jonaa/.config/systemd/user
-    mkdir -p -m 0755 "@home/jonaa/#recycle/sub"
     # ingo's bin as it is on the box: root:root 0777. The guard refuses his personal_folder
     # until the normalization hands it to him (not to jonaa).
     mkdir -m 0777 "@home/ingo/#recycle"
@@ -139,6 +137,20 @@ let
     chmod -R 0770 Unsorted
     chown 0:0 Unsorted
     chmod 0000 Unsorted
+
+    # jonaa's home: a subvolume under the plain directory @home, as the home move leaves it. It holds
+    # what UGOS's Samba left behind for @admin (root:root trees, the #recycle tree included) too.
+    mkdir @home
+    btrfs subvolume create @home/jonaa
+    mkdir @home/jonaa/sub
+    echo jonaa > @home/jonaa/notes.txt
+    echo doc > @home/jonaa/sub/doc.txt
+    chown -R 1000:10 @home/jonaa
+    chmod 0700 @home/jonaa
+    mkdir -m 0755 @home/jonaa/projects
+    echo code > @home/jonaa/projects/code.txt
+    mkdir -p -m 0755 @home/jonaa/.config/systemd/user
+    mkdir -p -m 0755 "@home/jonaa/#recycle/sub"
 
     mkdir -m 0700 /mnt/usb/restic
     echo repo > /mnt/usb/restic/config

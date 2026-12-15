@@ -43,20 +43,22 @@ let
     AssertPathIsMountPoint = paths;
   };
   pools = needs [
-    "/home"
+    "/home/jonaa"
     "/volume1"
     "/volume2"
   ];
 
   # /etc/systemd/user is read by every user manager on the box (ingo, ...), hence ConditionUser.
-  # Every unit also asserts /home: user@.service does not require it, and e.g. atlas-sync on an
-  # unmounted /home would sync the whole vault into the root disk. Units with more to protect
-  # override unitConfig with `pools` (/home included) or their own `needs`.
+  # Every unit also asserts /home/jonaa, the NVMe mount inside pool1's /home (not /home itself:
+  # that is up without it, with the root:root 000 stub where the home belongs): user@.service
+  # does not require it, and e.g. atlas-sync on an unmounted home would sync the whole vault
+  # into the wrong disk. Units with more to protect override unitConfig with `pools`
+  # (/home/jonaa included) or their own `needs`.
   mkUnit = lib.recursiveUpdate {
     unitConfig = {
       ConditionUser = user;
     }
-    // needs [ "/home" ];
+    // needs [ "/home/jonaa" ];
   };
 
   # `nix develop` of the project flakes (and nix-shell shebangs) needs nix and git; the dev shells
@@ -434,7 +436,7 @@ in
         };
         # It recreates containers from the compose dirs on pool2.
         unitConfig = needs [
-          "/home"
+          "/home/jonaa"
           "/volume2"
         ];
         serviceConfig = {

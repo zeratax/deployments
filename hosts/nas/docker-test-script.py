@@ -8,7 +8,7 @@ start_all()
 machine.wait_for_unit("multi-user.target")
 
 with subtest("boot: docker does not start while pool2 is not mounted"):
-    machine.succeed("mountpoint -q /volume1 && mountpoint -q /home")
+    machine.succeed("mountpoint -q /volume1 && mountpoint -q /home && mountpoint -q /home/jonaa")
     machine.fail("mountpoint -q /volume2")
     machine.fail("systemctl is-active docker.service")
     machine.succeed("journalctl -b -u docker.service --no-pager | grep -qi dependency")
@@ -88,9 +88,10 @@ with subtest("daemon.json and unit settings are in effect for new containers"):
 
 with subtest("the unit: Requisite+After on the pools and the share-root fixes, no stale device wait"):
     unit = machine.succeed("systemctl cat docker.service")
-    assert "Requisite=volume1.mount volume2.mount home.mount" in unit, unit
-    assert "volume1.mount volume2.mount home.mount nas-roots-volume1.service" in unit, unit
-    assert "nas-roots-volume2.service nas-roots-home.service" in unit, unit
+    assert "Requisite=volume1.mount volume2.mount home.mount home-jonaa.mount" in unit, unit
+    assert "volume1.mount volume2.mount home.mount home-jonaa.mount nas-roots-volume1.service" in unit, unit
+    assert "nas-roots-volume2.service nas-roots-home.service nas-roots-home-jonaa.service" in unit, unit
+    assert "AssertPathIsMountPoint=/home/jonaa" in unit, unit
     assert "RequiresMountsFor" not in unit and "dev-dri" not in unit, unit
     assert "OnFailure=nas-notify@%n.service" in unit, unit
 

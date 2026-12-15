@@ -41,9 +41,22 @@ them, native units get the same paths in their own mount namespace via systemd `
 
 ## Other step-B items
 
-- **Homes onto NVMe** (Jona, 2026-10-25; 2026-11-14: also consider `/nix` and `/var/lib` onto pool2, system disk is 128 GB): new pool2 subvolume `@home`, copy `/home/jonaa` (8 GiB without the
-  downloader output dirs), move `of-dl/run` and `beautyfulaudio/audio` (≈450 GiB) to an HDD location instead,
-  then switch the `/home` mount. Snapshots for the new subvolume.
+- **Homes onto NVMe** (2026-10-25; 2026-11-14: also consider `/nix` and `/var/lib` onto pool2, system disk is 128 GB):
+  `/home/jonaa` only. Designed and in the config (`storage.nix`, `users.nix`, `samba.nix`, `user-services.nix`,
+  `docker.nix`, `archive-browser.nix`, `backup/`, with VM tests), **not deployed yet**. A new pool2 subvolume
+  `@home/jonaa` (under the plain directory `/volume2/@home`) is mounted at `/home/jonaa` *inside* pool1's `/home`, so
+  every path stays the same and nothing in the home needs editing. `/home/ingo` stays the pool1 subvolume `@home/ingo`
+  (nothing runs there, and Samba, docker and the archive units need pool1 anyway).
+  Steps: move of-dl's downloads (`of-dl/run/data`, nearly all of the home's size; `du -sh` it) to an HDD location
+  first, so only code, caches and config go to the NVMe; pre-copy with `btrfs send | receive` into `/volume2/@home/`;
+  in a short window stop what uses
+  the home, send the last delta, make the received snapshot the writable `/volume2/@home/jonaa`, move the old pool1
+  subvolume aside, leave an empty `root:root 000` directory at pool1's `@home/jonaa` (the mount point: with the NVMe
+  mount missing nothing can write into the HDD there), deploy, start. Snapshots: daily on pool2 (`home-jonaa`, 30 days;
+  pool1's btrbk drops it, ingo's stays); restic reads the home as `/volume2/@home/jonaa` (the old path group stops
+  rotating, so its last snapshots need a one-off `restic forget`).
+  Without the NVMe mount: the user manager, docker and the archive units refuse (Requisite + asserts), jonaa's SMB home
+  is access denied, ingo's home and the pool1 shares carry on.
 - **`/volume2/docker` → subvolume** so pool2 service state can be snapshotted per service (reflink copy, rename).
 - UGOS leftovers on the pools: `@snapshot` (old UGOS snapshots, delete after the burn-in),
   `@appstore`, `@aiconsole`, `@exif`, `@search`, `@thumbnail`, `@video_web`, `@upload`, `@uninstall`,

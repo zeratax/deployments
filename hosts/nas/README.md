@@ -84,7 +84,7 @@ Each HDD and the data NVMe carry a 15.3 GiB **p1 with PARTLABEL `UGREEN-PRO`**
 
 ```
 4× HDD p2 ─ md1 RAID5 ─ PV ─ VG ug_8EE69B_1764234679_pool1 ─ LV volume1 ─ btrfs "pool1" → /volume1 (+ /home = subvol @home)
-SN850X p2 ─ md2 RAID1 (1 leg) ─ PV ─ VG ug_8EE69B_1764613608_pool2 ─ LV volume1 ─ btrfs "pool2" → /volume2
+SN850X p2 ─ md2 RAID1 (1 leg) ─ PV ─ VG ug_8EE69B_1764613608_pool2 ─ LV volume1 ─ btrfs "pool2" → /volume2 (+ /home/jonaa = subvol @home/jonaa, mounted inside pool1's /home, once the home move is deployed: STAGE-B.md)
 USB p1 ─ btrfs "tier1-backup" (restic repo in ./restic)
 ```
 
@@ -115,6 +115,14 @@ pool1 subvolumes: `Media`(260) `@snapshot`(262) `Projects`(268) `Resources`(269)
 `Games`(277), plus UGOS snapshots under `@snapshot/{share_folder,home_folder}/…`
 (167 subvols in total). pool2: `Unsorted`(256) `@nix`(258) and one old snapshot;
 **`/volume2/docker` is a plain directory, not a subvolume.**
+
+Homes in the NixOS config (`storage.nix`; the home move is in the repo but not deployed yet, STAGE-B.md): `/home` stays
+pool1's subvolume `@home` and keeps ingo's home, the subvolume `@home/ingo`. jonaa's home becomes a pool2 subvolume
+`@home/jonaa` (under the plain directory `/volume2/@home`), mounted at `/home/jonaa` inside pool1's `/home`; the
+pool1 `@home/jonaa` is then only an empty `root:root 000` directory, the mount point (with the NVMe mount missing
+nothing can write into the HDD there). Snapshots (btrbk, `@btrbk` on each pool): pool1 daily, 30 days, for five share
+subvolumes (not Media) and `@home/ingo`; pool2 daily, 14 days, for the top level and `Unsorted`, and 30 days for
+`/volume2/@home/jonaa` (nested subvolumes are not part of the top-level snapshot).
 
 Share roots are `d---------+ root:root` (access only via the `system.ugacl_self`
 xattr + `ugacl_vfs.ko`); contents are plain POSIX, mostly `jonaa:admin 0770`.

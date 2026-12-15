@@ -10,14 +10,15 @@
 .DS_Store
 /volume2/docker/restic/cache
 
-# home dir: whole-home backup since 2026-08-04 — exclude state/caches, keep configs+keys
-/volume1/@home/jonaa/#recycle
-/volume1/@home/jonaa/.cache
-/volume1/@home/jonaa/.npm
-/volume1/@home/jonaa/.npm-global
-/volume1/@home/jonaa/.local/state/nix
-/volume1/@home/jonaa/.terminfo
-/volume1/@home/jonaa/.megaCmd
+# home dir: whole-home backup since 2026-08-04 — exclude state/caches, keep configs+keys.
+# The home is the pool2 subvolume that is mounted at /home/jonaa; it is read by its pool2 path.
+/volume2/@home/jonaa/#recycle
+/volume2/@home/jonaa/.cache
+/volume2/@home/jonaa/.npm
+/volume2/@home/jonaa/.npm-global
+/volume2/@home/jonaa/.local/state/nix
+/volume2/@home/jonaa/.terminfo
+/volume2/@home/jonaa/.megaCmd
 **/.venv
 
 # Downloaded media living inside project dirs (2026-08-05). The whole-home switch on
@@ -26,8 +27,8 @@
 # still backed up — only the output dirs are skipped.
 # ⚠ Watch for new ones: the downloader projects (patreon-dl, fansly-downloader-ng,
 # hotaudio, audiochan, opforjellyfin) can all grow an output dir like these.
-/volume1/@home/jonaa/projects/of-dl/run
-/volume1/@home/jonaa/projects/beautyfulaudio/audio
+/volume2/@home/jonaa/projects/of-dl/run
+/volume2/@home/jonaa/projects/beautyfulaudio/audio
 
 # Regenerable caches (2026-12-15). Immich's thumbs and encoded-video live on the NVMe since then
 # (/volume2/immich-cache, in no set, see ../immich.nix); these are the old HDD copies until they are
