@@ -29,6 +29,7 @@ pkgs.testers.runNixOSTest {
         requiredMounts = [ ];
         environment = {
           ARCHIVE_DB_PATH = "/var/lib/ab-test/archive.db";
+          ARCHIVE_ARCHIVER_DB_PATH = "/var/lib/ab-test/archiver.db";
           ARCHIVE_MEDIA_ROOT = "/var/lib/ab-test/media";
           ARCHIVE_THUMB_DIR = "/var/lib/ab-test/thumbs";
         };

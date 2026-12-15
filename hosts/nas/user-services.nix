@@ -210,9 +210,12 @@ in
         # its migrations on the live DB and production would then refuse to start (db.py: DB newer
         # than the code). Seeded once by ExecStartPre (WAL-safe .backup); /volume2/tmp ages out after
         # ~10 days, which only means it is reseeded. Thumbs and the game cache stay the REAL dirs:
-        # a copy is far too big, and what a dev run writes there is additive.
+        # a copy is far too big, and what a dev run writes there is additive. archiver.db is the real
+        # one too (as before), named explicitly because a checkout older than its move would still
+        # default to /volume1/Archive/stuff/archiver.db.
         environment = uvEnv // {
           ARCHIVE_DB_PATH = devDb;
+          ARCHIVE_ARCHIVER_DB_PATH = "/volume2/docker/archive-browser/archiver.db";
           ARCHIVE_THUMB_DIR = "/volume2/docker/archive-browser/thumbs";
           ARCHIVE_GAME_CACHE_DIR = "/volume2/docker/archive-browser/game-cache";
         };

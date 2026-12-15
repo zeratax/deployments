@@ -31,5 +31,9 @@
       "/volume1"
       "/volume2"
     ];
+    # The archiver's tracking DB, next to archive.db on the NVMe (moved off /volume1/Archive/stuff on
+    # 2026-12-15: the creators page reads it, the nightly timers write it, and stuff/ is in no backup
+    # set). backup/backup.sh dumps it.
+    environment.ARCHIVE_ARCHIVER_DB_PATH = "/volume2/docker/archive-browser/archiver.db";
   };
 }

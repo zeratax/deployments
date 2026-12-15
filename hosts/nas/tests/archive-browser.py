@@ -16,6 +16,16 @@ def get(url, extra=""):
 with subtest("backend answers directly"):
     assert json.loads(get("http://127.0.0.1:8234/api/health")) == {"status": "ok"}
 
+with subtest("the creators page opens archiver.db at ARCHIVE_ARCHIVER_DB_PATH"):
+    machine.fail("test -e /var/lib/ab-test/archiver.db")
+    assert isinstance(json.loads(get("http://127.0.0.1:8234/api/creators/sources?name=nobody")), dict)
+    machine.succeed("test -s /var/lib/ab-test/archiver.db")  # created by the watched_sources schema
+
+with subtest("the nightly archiver job opens it there too (CLI --db defaults)"):
+    machine.succeed("rm /var/lib/ab-test/archiver.db")
+    machine.succeed("systemctl start archive-watch.service")  # nothing is watched: no network needed
+    machine.succeed("test -s /var/lib/ab-test/archiver.db")
+
 with subtest("the unit is the production shape: no --reload, graceful timeout, right user, env"):
     unit = machine.succeed("systemctl cat archive-browser.service")
     assert "--reload" not in unit, unit
