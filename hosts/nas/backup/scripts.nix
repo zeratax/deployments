@@ -43,7 +43,7 @@ in
       pkgs.util-linux # blkid, findmnt, mount
       pkgs.procps # pgrep
       systemd # systemctl is-active restic-offsite.service
-      pkgs.python3 # sqlite3 .backup() of archive.db + status.json (stdlib only)
+      pkgs.python3 # sqlite3 .backup() of the SQLite DBs + status.json (stdlib only)
       docker
       postgresql # pg_dumpall, pg_dump, psql: the native Immich and Paperless dumps (runuser: util-linux)
     ];

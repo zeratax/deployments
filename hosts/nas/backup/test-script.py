@@ -230,11 +230,40 @@ with subtest("fake NAS layout on mounted pools"):
         touch /run/fake-immich-running  # the immich_postgres container runs (docker path of the dump)
         touch /run/fake-paperless-running  # and paperless-db
         python3 - <<'EOF'
-        import sqlite3
+        import os, sqlite3
         c = sqlite3.connect("/volume2/docker/archive-browser/archive.db")
         c.execute("create table items (id integer primary key, name text)")
         c.executemany("insert into items (name) values (?)", [("a",), ("b",), ("c",)])
         c.commit()
+        # the other SQLite DBs of backup.sh, each with one row naming it; jellyfin.db in WAL mode
+        # with the row still in its -wal (the connection stays open until the script ends)
+        for path in (
+            "/volume2/docker/archive-browser/archiver.db",
+            "/volume1/Archive/stuff/patreon/.patreon-dl/db.sqlite",
+            "/volume2/docker/jellyfin/config/data/playback_reporting.db",
+            "/volume2/docker/arr-stack/sonarr/sonarr.db",
+            "/volume2/docker/arr-stack/radarr/radarr.db",
+            "/volume2/docker/arr-stack/prowlarr/prowlarr.db",
+            "/volume2/docker/arr-stack/jellyseerr/db/db.sqlite3",
+        ):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            d = sqlite3.connect(path)
+            d.execute("create table t (name text)")
+            d.execute("insert into t values (?)", (path,))
+            d.commit()
+            d.close()
+        EOF
+        mkdir -p /volume2/docker/jellyfin/config/data
+        python3 - <<'EOF'
+        import sqlite3
+        d = sqlite3.connect("/volume2/docker/jellyfin/config/data/jellyfin.db")
+        d.execute("pragma journal_mode=wal")
+        d.execute("pragma wal_autocheckpoint=0")
+        d.execute("create table t (name text)")
+        d.execute("insert into t values ('jellyfin-in-wal')")
+        d.commit()
+        # no close(): os._exit skips the checkpoint, so the row lives only in the -wal
+        import os; os._exit(0)
         EOF
 
         # main set
@@ -330,6 +359,36 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
         ".execute('select count(*) from items').fetchone()[0])\""
     )
     assert rows.strip() == "3", rows
+    assert st["failed_dumps"] == [], st
+    assert "fake pg_dumpall of ghostfolio-gf-postgres-1 (user ghostfolio)" in machine.succeed(
+        f"cat {dumps}/ghostfolio.sql"
+    )
+    assert "mariadb-dump" in machine.succeed(f"cat {dumps}/firefly.sql")
+    # every SQLite dump: its own row, one self-contained file (no -wal), integrity ok
+    check = textwrap.dedent(
+        """
+        import json, sqlite3, sys
+        out = {}
+        for name in sys.argv[1:]:
+            c = sqlite3.connect(f"file:/volume2/docker/restic/dumps/{name}.db?mode=ro", uri=True)
+            out[name] = [
+                c.execute("pragma journal_mode").fetchone()[0],
+                c.execute("pragma integrity_check").fetchone()[0],
+                c.execute("select name from t").fetchone()[0],
+            ]
+        print(json.dumps(out))
+        """
+    )
+    machine.succeed(f"cat > /tmp/check-dumps.py <<'EOF'\n{check}\nEOF")
+    names = ["archiver", "patreon-dl", "jellyfin", "jellyfin-playback-reporting"]
+    names += ["sonarr", "radarr", "prowlarr", "jellyseerr"]
+    got = json.loads(machine.succeed("python3 /tmp/check-dumps.py " + " ".join(names)))
+    assert got["jellyfin"] == ["delete", "ok", "jellyfin-in-wal"], got  # the row that was only in the -wal
+    assert got["patreon-dl"][2] == "/volume1/Archive/stuff/patreon/.patreon-dl/db.sqlite", got
+    assert all(v[:2] == ["delete", "ok"] for v in got.values()), got
+    for name in names:
+        assert f"/volume2/docker/restic/dumps/{name}.db" in main_ls, (name, main_ls)
+    machine.fail(f"ls {dumps}/*.tmp")
     machine.succeed(f"grep -q 'no parent snapshot found' {LOG}")
     machine.succeed(f"grep -q 'done: backup=0 forget=0 check=0 unverified=0d' {LOG}")
 
@@ -738,6 +797,7 @@ with subtest("a failing immich dump keeps the previous dump and fails the run"):
     machine.fail("systemctl start " + UNIT)
     st = status()
     assert st["result"] == "failed" and "immich database dump failed" in st["note"], st
+    assert st["failed_dumps"] == ["immich"], st
     assert machine.succeed(f"cat {dump}") == native  # a failed dump did not truncate or replace it
     machine.fail(f"ls {dump}.tmp")
     wait_pushed(FAILED, 3)
@@ -790,6 +850,56 @@ with subtest("a failing paperless dump (container back, rollback) keeps the prev
     assert status()["result"] == "success", status()
     assert "fake pg_dumpall of paperless-db" in machine.succeed(f"cat {dump}")
 
+with subtest("failed SQLite, Firefly and Ghostfolio dumps fail the run and keep the previous dumps"):
+    dumps = "/volume2/docker/restic/dumps"
+    kept = ("sonarr.db", "radarr.db", "patreon-dl.db", "firefly.sql", "ghostfolio.sql")
+    digests = {n: machine.succeed(f"sha256sum < {dumps}/{n}") for n in kept}
+    # a writer that never lets go of radarr.db: Python's backup() would wait forever, the timeout
+    # (5 s here) turns it into a failed dump
+    machine.succeed(
+        "systemd-run --unit=hold-radarr python3 -c \"import sqlite3, time; "
+        "c = sqlite3.connect('/volume2/docker/arr-stack/radarr/radarr.db', isolation_level=None); "
+        "c.execute('begin exclusive'); time.sleep(3600)\""
+    )
+    machine.wait_until_fails(
+        "python3 -c \"import sqlite3; sqlite3.connect('/volume2/docker/arr-stack/radarr/radarr.db', "
+        "timeout=0).execute('select * from t').fetchall()\""
+    )
+    machine.succeed(
+        f"mkdir -p /run/systemd/system/{UNIT}.d && printf '[Service]\\nEnvironment=SQLITE_DUMP_TIMEOUT=5\\n'"
+        f" > /run/systemd/system/{UNIT}.d/timeout.conf && systemctl daemon-reload"
+    )
+    machine.succeed("cp /volume2/docker/arr-stack/sonarr/sonarr.db /tmp/sonarr.db.good")
+    # a corrupt page in sonarr.db: the backup API copies it, integrity_check refuses the copy
+    machine.succeed(
+        "python3 -c \"f = open('/volume2/docker/arr-stack/sonarr/sonarr.db', 'r+b'); f.seek(4096); "
+        "f.write(b'\\\\xff' * 4096)\""
+    )
+    machine.succeed("mv /volume1/Archive/stuff/patreon/.patreon-dl/db.sqlite /tmp/patreon.db.good")
+    machine.succeed("touch /run/fake-firefly-broken /run/fake-ghostfolio-broken")
+    machine.fail("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "failed", st
+    assert st["failed_dumps"] == ["ghostfolio", "firefly", "patreon-dl", "sonarr", "radarr"], st
+    assert "database dumps failed: ghostfolio firefly patreon-dl sonarr radarr" in st["note"], st
+    assert st["backup_rc"] in (0, 3), st  # restic itself was fine
+    for n, digest in digests.items():
+        assert machine.succeed(f"sha256sum < {dumps}/{n}") == digest, n  # kept, not truncated
+    machine.fail(f"ls {dumps}/*.tmp")
+    run_log = machine.succeed(f"cat {LOG}")
+    assert "WARN: sonarr failed" in run_log, run_log
+    assert "db.sqlite: no such file" in run_log, run_log
+    assert "timed out after 5s" in run_log, run_log
+    wait_pushed(FAILED, 7)
+    machine.succeed("systemctl stop hold-radarr.service")
+    machine.succeed(f"rm -rf /run/systemd/system/{UNIT}.d && systemctl daemon-reload")
+    machine.succeed("cp /tmp/sonarr.db.good /volume2/docker/arr-stack/sonarr/sonarr.db")
+    machine.succeed("mv /tmp/patreon.db.good /volume1/Archive/stuff/patreon/.patreon-dl/db.sqlite")
+    machine.succeed("rm -f /run/fake-firefly-broken /run/fake-ghostfolio-broken")
+    machine.succeed("systemctl start " + UNIT)
+    st = status()
+    assert st["result"] == "success" and st["failed_dumps"] == [], st
+
 with subtest("a failed group fails the run"):
     machine.succeed("rm -rf /volume1/Projects /volume1/Archive /volume1/Resources")
     machine.fail("systemctl start " + UNIT)
@@ -797,7 +907,8 @@ with subtest("a failed group fails the run"):
     assert st["backup_main_rc"] == 0 and st["backup_irreplaceable_rc"] == 1, st
     assert st["backup_rc"] == 1 and st["result"] == "failed", st
     assert "irreplaceable=1" in st["note"], st
-    wait_pushed(FAILED, 7)
+    assert st["failed_dumps"] == ["patreon-dl"], st  # its DB was under /volume1/Archive
+    wait_pushed(FAILED, 8)
 
 print(machine.succeed(f"cat {LOG}"))  # the whole story of this test, for the build log
 print(machine.succeed(f"cat {OFFSITE_LOG}"))
@@ -814,7 +925,7 @@ with subtest("an unmounted pool1 blocks the nightly run without being mounted fo
     # Pushed too, as a refusal: the unit is still "failed" from the subtest above, but the newest
     # job result in the journal (dependency) is what nas-notify-failed goes by.
     wait_pushed(REFUSED, 2)
-    assert ha_titles().count(FAILED) == 7, ha_titles()
+    assert ha_titles().count(FAILED) == 8, ha_titles()
     # the direct upload reads its trees on pool1: refused as well, without mounting it
     out = machine.fail(f"systemctl start {DIRECT_UNIT} 2>&1")
     assert "dependency" in out.lower(), out

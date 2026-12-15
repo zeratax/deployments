@@ -109,17 +109,71 @@ else
   echo "   WARN: paperless failed: no running paperless-db container and no restored native database"
   paperless_dump_failed=1
 fi
+# jellystat's dump stays a warning, as before.
 dump jellystat jellystat-db jellystat
 
-echo "-- dump archive-browser (sqlite)"
-python3 - <<'EOF' && echo "   ok" || echo "   WARN: archive-browser failed"
-import sqlite3
-src = sqlite3.connect("file:/volume2/docker/archive-browser/archive.db?mode=ro", uri=True)
-dst = sqlite3.connect("/volume2/docker/restic/dumps/archive-browser.db")
-with dst:
-    src.backup(dst)
-dst.close(); src.close()
+# Every other database fails the run when its dump fails (like Immich and Paperless above) and
+# keeps its previous dump. The names end up in status.json ("failed_dumps").
+failed_dumps=()
+dump ghostfolio ghostfolio-gf-postgres-1 ghostfolio || failed_dumps+=(ghostfolio)
+# Firefly's MariaDB: the app user's credentials are in the container's environment (the root
+# password is random and unknown); MYSQL_PWD keeps the password off the command line.
+# shellcheck disable=SC2016 # expanded by the container's shell
+dump_cmd firefly docker exec firefly-db-1 sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mariadb-dump \
+  -u "$MYSQL_USER" --single-transaction --routines --triggers --databases "$MYSQL_DATABASE"' \
+  || failed_dumps+=(firefly)
+
+# SQLite databases, as <name>.db next to the SQL dumps. The live files in /volume2/docker are in
+# the main set too, but a copy of a database in use (and its -wal) can be torn: restore from these.
+# patreon-dl's DB is on /volume1/Archive/stuff, which is in no set, so its dump is its only backup.
+SQLITE_DBS=(
+  archive-browser=/volume2/docker/archive-browser/archive.db
+  archiver=/volume2/docker/archive-browser/archiver.db
+  patreon-dl=/volume1/Archive/stuff/patreon/.patreon-dl/db.sqlite
+  jellyfin=/volume2/docker/jellyfin/config/data/jellyfin.db
+  jellyfin-playback-reporting=/volume2/docker/jellyfin/config/data/playback_reporting.db
+  sonarr=/volume2/docker/arr-stack/sonarr/sonarr.db
+  radarr=/volume2/docker/arr-stack/radarr/radarr.db
+  prowlarr=/volume2/docker/arr-stack/prowlarr/prowlarr.db
+  jellyseerr=/volume2/docker/arr-stack/jellyseerr/db/db.sqlite3
+)
+# SQLite's online backup API copies one consistent state, WAL included, while the apps keep
+# running. The copy is made a self-contained file (journal_mode DELETE) and has to pass
+# integrity_check before it replaces the previous dump. The WAL databases never block their app;
+# patreon-dl's (rollback journal) cannot commit while its copy runs, which is fine at 03:30 (it
+# only runs from archive-watch, 05:10). Python's backup() retries a busy source forever, so a
+# writer that never lets go would hang the whole run: `timeout` makes that a failed dump instead.
+dump_sqlite(){
+  local name=$1 src=$2 out="$DUMPS/$1.db" rc
+  echo "-- dump $name (sqlite)"
+  timeout "${SQLITE_DUMP_TIMEOUT:-1800}" python3 - "$src" "$out.tmp" <<'EOF'
+import os, sqlite3, sys
+from pathlib import Path
+src_path, tmp = sys.argv[1:3]
+if not os.path.isfile(src_path):
+    sys.exit(f"   {src_path}: no such file")
+if os.path.exists(tmp):
+    os.unlink(tmp)
+# mode=ro: never write next to a live database.
+src = sqlite3.connect(Path(src_path).as_uri() + "?mode=ro", uri=True, timeout=300)
+dst = sqlite3.connect(tmp)
+src.backup(dst)
+src.close()
+dst.execute("PRAGMA journal_mode=DELETE")
+res = [r[0] for r in dst.execute("PRAGMA integrity_check")]
+dst.close()
+if res != ["ok"]:
+    sys.exit("   integrity_check: " + "; ".join(res[:5]))
 EOF
+  rc=$?
+  if [ "$rc" = 0 ]; then mv -f "$out.tmp" "$out"; echo "   ok"; return 0; fi
+  rm -f "$out.tmp"
+  [ "$rc" = 124 ] && echo "   timed out after ${SQLITE_DUMP_TIMEOUT:-1800}s (a writer kept the database locked?)"
+  echo "   WARN: $name failed (the previous dump, if any, is kept)"; return 1
+}
+for db in "${SQLITE_DBS[@]}"; do
+  dump_sqlite "${db%%=*}" "${db#*=}" || failed_dumps+=("${db%%=*}")
+done
 
 "$RESTIC_BIN" backup --tag scheduled --host "$SNAPSHOT_HOST" --exclude-file="$EXCLUDE_FILE" \
   "${MAIN_SET[@]}"
@@ -229,14 +283,24 @@ if [ "$paperless_dump_failed" = 1 ]; then
   remedy="${remedy:+$remedy; }check 'docker ps' and 'journalctl -u postgresql', then run restic-backup again."
 fi
 
+if [ "${#failed_dumps[@]}" -gt 0 ]; then
+  echo "WARN: dumps FAILED (${failed_dumps[*]}), marking the run failed"
+  status=failed
+  note="${note:+$note; }database dumps failed: ${failed_dumps[*]} (the previous dumps were kept)"
+  remedy="${remedy:+$remedy; }see the '-- dump' lines in $LOG, then run restic-backup again."
+fi
+
 # World-readable status.json for the home-briefing dashboard. The restic dir is root-only,
 # so write one level up in /volume2/docker (jonaa/docker-group readable). Never fatal.
 # NixOS: backup_rc is the folded rc; backup_main_rc / backup_irreplaceable_rc / irreplaceable_skipped
-# are new, additive.
+# / failed_dumps are new, additive. failed_dumps names every dump that failed the run (not jellystat).
+all_failed="${failed_dumps[*]}"
+if [ "$paperless_dump_failed" = 1 ]; then all_failed="paperless $all_failed"; fi
+if [ "$immich_dump_failed" = 1 ]; then all_failed="immich $all_failed"; fi
 "$RESTIC_BIN" snapshots --json >"$DUMPS/.snaps.json" 2>/dev/null || true
-python3 - "$rc" "$fr" "$ck" "$status" "$days_unverified" "$note" "$remedy" "$rc_main" "$rc_irr" "$irr_skipped" <<'PYEOF' || true
+python3 - "$rc" "$fr" "$ck" "$status" "$days_unverified" "$note" "$remedy" "$rc_main" "$rc_irr" "$irr_skipped" "$all_failed" <<'PYEOF' || true
 import json, sys, os, datetime
-rc, fr, ck, status, days, note, remedy, rc_main, rc_irr, irr_skipped = sys.argv[1:11]
+rc, fr, ck, status, days, note, remedy, rc_main, rc_irr, irr_skipped, failed_dumps = sys.argv[1:12]
 try:
     snaps = json.load(open("/volume2/docker/restic/dumps/.snaps.json"))
 except Exception:
@@ -250,6 +314,7 @@ out = {
     "backup_main_rc": int(rc_main),
     "backup_irreplaceable_rc": int(rc_irr),
     "irreplaceable_skipped": irr_skipped == "true",
+    "failed_dumps": failed_dumps.split(),
     # A deferred step never ran, so it has no real exit code. Keep reporting 11 ("failed to
     # lock the repository") for consumers that already key on that, and carry the real story
     # in "deferred" / "check" / "remedy" so the dashboard stops advising `restic unlock`.

@@ -14,20 +14,31 @@
 let
   # backup.sh runs `docker exec <container> pg_dumpall -U <user>` and asks `docker inspect -f ...
   # <container>` whether immich_postgres / paperless-db run. jellystat-db is "missing" on purpose: a
-  # failed dump has to stay a warning. Flag files per container (immich, paperless): running (inspect
-  # says true), broken (exec fails after printing a partial dump, as a crashed pg_dumpall would).
+  # failed dump has to stay a warning. Flag files per container (immich, paperless, ghostfolio,
+  # firefly): running (inspect says true), broken (exec fails after printing a partial dump, as a
+  # crashed pg_dumpall would). ghostfolio and firefly are only exec'd, never inspected.
   fakeDocker = pkgs.writeShellScriptBin "docker" ''
-    flag() { case "$1" in immich_postgres) echo immich ;; paperless-db) echo paperless ;; *) echo none ;; esac; }
+    flag() {
+      case "$1" in
+        immich_postgres) echo immich ;; paperless-db) echo paperless ;;
+        ghostfolio-gf-postgres-1) echo ghostfolio ;; firefly-db-1) echo firefly ;; *) echo none ;;
+      esac
+    }
     case "$1" in
       inspect)
         if [ -e "/run/fake-$(flag "$4")-running" ]; then echo true; else echo false; fi ;;
       exec)
         case "$2" in
-          immich_postgres|paperless-db)
+          immich_postgres|paperless-db|ghostfolio-gf-postgres-1)
             if [ -e "/run/fake-$(flag "$2")-broken" ]; then
               echo "-- partial dump"; echo "pg_dumpall: error: connection lost" >&2; exit 1
             fi
             echo "-- fake pg_dumpall of $2 (user $5)" ;;
+          firefly-db-1)
+            if [ -e /run/fake-firefly-broken ]; then
+              echo "-- partial dump"; echo "mariadb-dump: Got error: 2013: Lost connection" >&2; exit 1
+            fi
+            echo "-- fake mariadb-dump of $2: $5" ;;
           *) echo "Error: No such container: $2" >&2; exit 1 ;;
         esac ;;
       *) echo "fake docker: unsupported: $*" >&2; exit 2 ;;
