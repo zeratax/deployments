@@ -2,6 +2,9 @@
 photos = "/volume1/Media/Photos"
 stamp = "/var/lib/postgresql/18/.immich-db-restored"
 folders = "upload library thumbs encoded-video profile backups".split()
+# On the NVMe on the NAS, bound over /data/<folder> (../immich.nix, cacheSource)
+cache = "/volume2/immich-cache"
+cache_folders = ["thumbs", "encoded-video"]
 
 machine.wait_for_unit("multi-user.target")
 machine.wait_for_unit("postgresql.target")
@@ -26,6 +29,7 @@ with subtest("the tree as it is on the NAS, root-owned; the cutover's chown"):
         f"chown jonaa:admin {photos} && chmod 0770 {photos}",
         f"find {photos} -mindepth 1 -xdev ! -user immich -exec chown -h immich:immich {{}} +",
         f"chown immich:admin {photos} && chmod 0750 {photos}",
+        f"install -d -o immich -g immich -m 0755 {cache} " + " ".join(f"{cache}/{f}" for f in cache_folders),
     )
 
 with subtest("starts once the stamp exists: fresh migrations, /data in its own namespace"):
@@ -46,14 +50,22 @@ with subtest("starts once the stamp exists: fresh migrations, /data in its own n
     assert machine.succeed(f"nsenter -t {pid} -m stat -c %d:%i /data").strip() == machine.succeed(
         f"stat -c %d:%i {photos}"
     ).strip()
+    for folder in cache_folders:
+        assert machine.succeed(f"nsenter -t {pid} -m stat -c %d:%i /data/{folder}").strip() == machine.succeed(
+            f"stat -c %d:%i {cache}/{folder}"
+        ).strip(), folder
 
 with subtest("the mount checks wrote their files through /data, immich-owned, SMB can read them"):
     for folder in folders:
-        machine.succeed(f"test -f {photos}/{folder}/.immich")
-        owner, mode = machine.succeed(f"stat -c '%U %a' {photos}/{folder}/.immich").split()
+        where = cache if folder in cache_folders else photos
+        machine.succeed(f"test -f {where}/{folder}/.immich")
+        owner, mode = machine.succeed(f"stat -c '%U %a' {where}/{folder}/.immich").split()
         assert owner == "immich" and mode == "644", f"{folder}: {owner} {mode}"
     # jonaa:admin (Samba's forced user) reads through group admin on the root
     machine.succeed(f"sudo -u jonaa cat {photos}/old/file")
+    # the binds, not the Photos tree, got the cache folders' marker files
+    for folder in cache_folders:
+        machine.fail(f"test -e {photos}/{folder}/.immich")
     machine.fail(f"sudo -u jonaa sh -c 'echo x >> {photos}/old/file'")
 
 with subtest("the vector indexes exist and nearest-neighbour queries go through them"):

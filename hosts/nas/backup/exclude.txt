@@ -28,3 +28,11 @@
 # hotaudio, audiochan, opforjellyfin) can all grow an output dir like these.
 /volume1/@home/jonaa/projects/of-dl/run
 /volume1/@home/jonaa/projects/beautyfulaudio/audio
+
+# Regenerable caches (2026-12-15). Immich's thumbs and encoded-video live on the NVMe since then
+# (/volume2/immich-cache, in no set, see ../immich.nix); these are the old HDD copies until they are
+# deleted, and the empty mount points after. Jellyfin's trickplay tiles (since 2026-12-15 in its data
+# dir, not next to the media). After a restore, Immich and Jellyfin regenerate them.
+/volume1/Media/Photos/thumbs
+/volume1/Media/Photos/encoded-video
+/volume2/docker/jellyfin/config/data/trickplay

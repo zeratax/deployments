@@ -1,5 +1,6 @@
 # ../immich.nix (STAGE-B row 10) without the private database: the mount namespace (/data = the
-# Photos tree, with the owner/mode that tree has today), the hold-back stamp, native postgres +
+# Photos tree, with the owner/mode that tree has today; thumbs and encoded-video bound from the
+# NVMe cache dir), the hold-back stamp, native postgres +
 # VectorChord, and the file ownership the cutover promises. The real-dump rehearsal is in
 # ../IMMICH-CUTOVER.md. The test script is ./immich.py.
 { pkgs, inputs }:

@@ -19,12 +19,25 @@
 { config, lib, ... }:
 let
   mediaSource = "/volume1/Media/Photos";
+  # Thumbnails and transcoded video are regenerable and rewritten by every upload and job, so they
+  # live on the NVMe, bound over their /data paths: the DB keeps its /data/thumbs/... paths. A btrfs
+  # subvolume of its own (made by hand 2026-12-15), so btrbk's pool2 snapshot leaves it out, and in
+  # no restic set: after a restore, run the thumbnail and video-transcode jobs for all assets.
+  # Missing dirs fail the start (226/NAMESPACE) instead of silently writing to the HDDs again.
+  cacheSource = "/volume2/immich-cache";
+  cacheFolders = [
+    "thumbs"
+    "encoded-video"
+  ];
   # Written by the cutover after the restore, see ./IMMICH-CUTOVER.md. Inside the postgres data
   # dir on purpose: /var/lib/immich does not exist while this condition holds the unit back
   # (StateDirectory= only runs on a start), and a stamp next to the database is gone with it, so a
   # new, empty postgres major can never inherit a stamp from the old one.
   restoredStamp = "${config.services.postgresql.dataDir}/.immich-db-restored";
-  poolMount = "volume1.mount";
+  poolMounts = [
+    "volume1.mount"
+    "volume2.mount"
+  ];
 in
 {
   imports = [ ./notify.nix ];
@@ -66,17 +79,18 @@ in
   systemd.services.immich-server = {
     # Jona hears about a crash loop or a start refused because the pool is down.
     onFailure = [ config.nas.notify.onFailure ];
-    after = [
-      poolMount
-      "nas-roots-volume1.service"
-    ];
-    requisite = [ poolMount ];
+    after = poolMounts ++ [ "nas-roots-volume1.service" ];
+    requisite = poolMounts;
     unitConfig = {
       ConditionPathExists = restoredStamp;
-      AssertPathIsMountPoint = "/volume1";
+      AssertPathIsMountPoint = [
+        "/volume1"
+        "/volume2"
+      ];
     };
     serviceConfig = {
-      BindPaths = [ "${mediaSource}:/data" ];
+      # systemd mounts /data before the binds below it.
+      BindPaths = [ "${mediaSource}:/data" ] ++ map (f: "${cacheSource}/${f}:/data/${f}") cacheFolders;
       # QSV: renderD128 is 0666 on this box today, the group keeps it working if that tightens.
       SupplementaryGroups = [ "render" ];
       UMask = lib.mkForce "0022";
