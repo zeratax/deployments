@@ -26,6 +26,7 @@
     ./immich.nix # native Immich (IMMICH-CUTOVER.md)
     ./paperless.nix # native Paperless (PAPERLESS-CUTOVER.md)
     ./archive-browser.nix # production archive-browser (module from the archive-browser flake)
+    ./media-vote.nix # vote.dmnd.sh: ratings, deletion candidates, Leaving soon (dry run)
     ./caddy.nix # the edge, replacing the Traefik container (CADDY-CUTOVER.md)
     ./crowdsec.nix
     ./cutover.nix # ownership list, first-boot units and helper (installer RUNBOOK)

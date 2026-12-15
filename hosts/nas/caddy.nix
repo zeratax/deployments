@@ -85,6 +85,14 @@ let
       zone = "dmnd";
       proxy = "reverse_proxy 127.0.0.1:5055";
     };
+    # media-vote (./media-vote.nix): its web unit on loopback. It trusts X-Forwarded-For only
+    # from loopback, i.e. from here. The port falls back to the module default where
+    # media-vote.nix is not imported (the caddy VM test).
+    "vote.dmnd.sh" = {
+      zone = "dmnd";
+      proxy = "reverse_proxy 127.0.0.1:${toString (config.services.media-vote.port or 8240)}";
+      extra = ''header X-Robots-Tag "${robots}"'';
+    };
     "photos.abdinghoff.org" = {
       zone = "dmnd"; # CNAME delegation of _acme-challenge.photos into dmnd.sh
       proxy = "reverse_proxy 127.0.0.1:${toString config.services.immich.port}";

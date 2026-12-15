@@ -39,6 +39,12 @@
     # used by hosts/nas). PRIVATE repo, hence ssh. Deliberately keeps its OWN nixpkgs lock (it is tested
     # against that one); do not add `follows`.
     archive-browser.url = "git+ssh://git@github.com/zeratax/archive-browser";
+    # media-vote: package + nixosModules.default (services.media-vote, used by hosts/nas/media-vote.nix).
+    # Follows the NAS's nixpkgs: it runs only there, and its python deps come from that set.
+    media-vote = {
+      url = "github:zeratax/media-vote";
+      inputs.nixpkgs.follows = "nixpkgs-nas";
+    };
 
     # ── surface desktop inputs (migrated from the old nixos-config flake) ──
     niri = {
