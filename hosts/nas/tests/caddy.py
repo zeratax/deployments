@@ -92,7 +92,9 @@ with subtest("every route: right backend, Host kept, real client IP, https, HSTS
         assert body["host"] == h and body["path"] == "/x?y=1", (h, body)
         assert body["xff"] == acme_ip, (h, body)
         assert body["xfp"] == "https", (h, body)
-        assert "strict-transport-security: max-age=15552000" in hdr.lower(), (h, hdr)
+        # Exactly one HSTS header, the edge's: the backend's own (a year) is replaced, not added.
+        sts = [l for l in hdr.lower().splitlines() if l.startswith("strict-transport-security:")]
+        assert sts == ["strict-transport-security: max-age=15552000"], (h, sts)
     # Same over IPv6.
     out = acme.succeed(f"curl -sS --max-time 10 --cacert {ROOT} --resolve sonarr.dmnd.sh:443:[{nas_ip6}] https://sonarr.dmnd.sh/")
     assert json.loads(out)["port"] == 8989, out

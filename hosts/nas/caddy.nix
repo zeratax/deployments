@@ -142,7 +142,7 @@ let
     https://${host} {
     	tls ${certDir host}/cert.pem ${certDir host}/key.pem
     	import edge_log ${host}
-    	header Strict-Transport-Security "max-age=${toString cfg.hstsMaxAge}"
+    	header >Strict-Transport-Security "max-age=${toString cfg.hstsMaxAge}"
     ${lib.optionalString (lib.elem host cfg.brotliBlockHosts) ''
       	# CVE-2026-111497 stopgap (Traefik's brotli-block.yml): no Brotli request bodies.
       	@brotli header_regexp Content-Encoding (?i)br
@@ -174,7 +174,7 @@ let
     https://smart.abdinghoff.org:8123 {
     	tls ${certDir "smart.abdinghoff.org"}/cert.pem ${certDir "smart.abdinghoff.org"}/key.pem
     	import edge_log smart-8123
-    	header Strict-Transport-Security "max-age=${toString cfg.hstsMaxAge}"
+    	header >Strict-Transport-Security "max-age=${toString cfg.hstsMaxAge}"
     	${sites."smart.abdinghoff.org".proxy}
     }
 
