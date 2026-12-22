@@ -480,11 +480,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797970883,
-        "narHash": "sha256-++cnYxp32/97LKMYP24L5pDVTaeURDwiaeZWnVjWx8I=",
+        "lastModified": 1797973858,
+        "narHash": "sha256-HiicWNFHB0CtxqeE9uneVCopzv6HWZe6IqOpZjymQVs=",
         "owner": "zeratax",
         "repo": "media-vote",
-        "rev": "c9b3874d9f46de8ad3a09b285f8fd8109f17a646",
+        "rev": "554971a42521471eb3afc44ae8295e72ac75c888",
         "type": "github"
       },
       "original": {

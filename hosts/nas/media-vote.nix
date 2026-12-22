@@ -9,7 +9,11 @@
 # - dryRun: the Radarr/Sonarr/qBittorrent/Seerr clients refuse every write before it is sent;
 #   the daily job still runs the whole engine and writes what it would do to
 #   /volume2/docker/media-vote/jobs/manifest.jsonl ("dry_run": true) and the review page.
-# - publishCollection off: no "Leaving soon" collection in Jellyfin yet (the site says so).
+# - publishCollection on (2026-12-22): the locked collection "Bald weg" holds what is in its grace
+#   period, and badges mark those titles in jellyfin-web (a block in Branding → Custom CSS). While
+#   dryRun is on, a dry-run approval shows there too, though nothing is deleted. Moonfin's home
+#   row for the collection is a Moonbase admin default (Dashboard → Moonbase → Home Screen → Rows,
+#   pushed to users with "Apply defaults", merge, keys homeSections + displayCollectionsRows).
 # - nudge off: no pop-ups in Jellyfin.
 #
 # The only undo of a real deletion is the arr recycle bin: Radarr and Sonarr move the title's
@@ -67,7 +71,16 @@
     notifyGid = 1112; # group media-vote-notify: the outbox dirs; no members, only the root notify unit
 
     dryRun = true;
-    publishCollection = false;
+    publishCollection = true;
+    collectionName = "Bald weg";
+    badges = {
+      enable = true;
+      label = "Bald weg · {date}";
+      labelUndated = "Bald weg";
+      detail = "Wird ab {date} gelöscht. Abspielen oder als Favorit markieren behält es, ebenso 👍 oder 🕒 auf {site}.";
+      detailUndated = "Wird bald gelöscht. Abspielen oder als Favorit markieren behält es, ebenso 👍 oder 🕒 auf {site}.";
+      dateFormat = "%d.%m.";
+    };
     nudge = {
       enable = false;
       text = "Auf {site} warten {pending} Titel auf deine Bewertung. Danke fürs Mithelfen!";
