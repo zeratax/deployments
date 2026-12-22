@@ -23,6 +23,7 @@
     ./backup
     ./user-services.nix
     ./pi-roam-sync.nix # house notes into Pi Roam, Roam's journal into the vault
+    ./home-briefing-sync.nix # merged home-briefing PRs into the live checkout
     ./immich.nix # native Immich (IMMICH-CUTOVER.md)
     ./paperless.nix # native Paperless (PAPERLESS-CUTOVER.md)
     ./archive-browser.nix # production archive-browser (module from the archive-browser flake)
