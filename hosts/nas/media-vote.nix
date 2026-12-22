@@ -29,12 +29,17 @@
 # - Two users in group media-vote, plus group media-vote-notify (no members; it owns outbox/ and
 #   outbox-failed/, only the root notify unit gets it). Ids pinned (files on pool2 are owned by
 #   them; users.nix: the ids are load-bearing, clear of the container ids, btrbk's 990, immich's
-#   1100 and the allocator). media-vote (the jobs) holds the API keys (sops `media-vote-jobs-env`) and reads
-#   the library through group admin (the library is 0770 jonaa:admin), read-only.
-#   media-vote-web holds only MEDIA_VOTE_SECRET (sops `media-vote-web-env`) and may reach
-#   loopback only: qBittorrent answers 192.168.178.161 without auth and must stay out of its
-#   reach (on 127.0.0.1 a request arrives from the docker gateway and gets 403). The jobs may
-#   reach that qBittorrent (see jobs.extraAllowedAddresses below).
+#   1100 and the allocator). media-vote (the jobs) holds the API keys and qBittorrent's WebUI
+#   login (sops `media-vote-jobs-env`, ./media-vote-secret.sh + ./media-vote-qbit-secret.sh) and
+#   reads the library through group admin (the library is 0770 jonaa:admin), read-only.
+#   media-vote-web holds only MEDIA_VOTE_SECRET (sops `media-vote-web-env`).
+# - Both units reach loopback only (the module's default), so nothing depends on Docker's
+#   subnets. Every service is a container publishing on 127.0.0.1 (the module's default URLs),
+#   where docker's userland proxy delivers the connection from the compose gateway. qBittorrent's
+#   auth whitelist (192.168.178.0/24, 127.0.0.1) doesn't contain that gateway, so on 127.0.0.1:8080
+#   it wants a login: the jobs have it, the web unit gets 403. qBittorrent's LAN IP, which is
+#   whitelisted (no auth), is out of both units' reach. (Until 2026-12-22 the jobs used that LAN
+#   IP with the arr stack's compose subnet allowed; the subnet moved and the first run timed out.)
 # - Every unit Requisite+After the pool mounts (as recycle.nix/backup do: a timer never mounts a
 #   pool that was unmounted on purpose), onFailure nas-notify. Pushes (new candidates, every
 #   approval with approver, date and dry-run/LIVE, holds, cancellations, deletions) go through
@@ -71,9 +76,8 @@
     adminUsers = [ "jonaa" ];
     ignoredUsers = [ "homeassistant" ];
 
-    # Jellyfin, Radarr, Sonarr and Seerr are containers publishing on loopback (the module's
-    # default URLs); all of them and qBittorrent see the library as /data.
-    urls.qbittorrent = "http://192.168.178.161:8080";
+    # Jellyfin, Radarr, Sonarr, Seerr and qBittorrent: the module's default loopback URLs (see
+    # Wiring above); all of them see the library as /data.
     libraryRoot = "/volume1/Media";
     pathMap."/data" = "/volume1/Media";
     forbiddenSubdirs = [
@@ -92,19 +96,6 @@
     web.environmentFile = config.sops.secrets."media-vote-web-env".path;
     jobs = {
       environmentFile = config.sops.secrets."media-vote-jobs-env".path;
-      # qBittorrent on the LAN IP. A connection from the host to its own LAN IP is DNATed by
-      # docker's OUTPUT rule to the container, and systemd's IP filter (cgroup egress BPF) runs
-      # after that DNAT, so it sees the container address; both are allowed. qBittorrent lives in
-      # gluetun's namespace on the compose network arr-stack_default, 192.168.0.0/20 (not pinned
-      # in the compose file; recreated 2026-12-22 17:57 and got the same subnet). Checked
-      # 2026-12-22 with systemd-run under this filter: with the subnet GET /api/v2/app/version
-      # → 200, without it a timeout. If the network ever gets another subnet, the jobs fail
-      # closed (timeout, onFailure push). Loopback needs nothing extra: docker's userland proxy
-      # answers 127.0.0.1 itself (Radarr, Sonarr, Seerr, Jellyfin).
-      extraAllowedAddresses = [
-        "192.168.178.161/32"
-        "192.168.0.0/20"
-      ];
       supplementaryGroups = [ "admin" ];
     };
   };
