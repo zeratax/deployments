@@ -21,10 +21,33 @@
 #
 # Jellyfin URL and API key are in the database (app_config.JF_HOST = the NAS's :8096), not here.
 # After changing them, restart the unit: the main process reads them once (services/jellystat.md).
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.services.jellystat;
   restoredStamp = "${config.services.postgresql.dataDir}/.jellystat-db-restored";
+
+  # nixpkgs' wrapper `cd`s to share/jellystat, but jellystat runs from backend/ (upstream's
+  # `npm start` = `cd backend && node server.js`): its task workers are spawned as
+  # `new Worker("./tasks/…")`, relative to the cwd, so every scheduled task (hourly sync, full
+  # sync, backup) failed with "Cannot find module …/share/jellystat/tasks/…" (2026-12-23). The
+  # module's WorkingDirectory=…/backend doesn't help, the wrapper's cd overrides it. Same store
+  # path, only the start directory differs; drop this once nixpkgs fixes the wrapper.
+  jellystat = pkgs.runCommand "jellystat-${pkgs.jellystat.version}" {
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    inherit (pkgs.jellystat) version nodejs;
+    meta.mainProgram = "jellystat";
+  } ''
+    mkdir -p $out/bin
+    ln -s ${pkgs.jellystat}/share $out/share
+    makeWrapper ${pkgs.jellystat.nodejs}/bin/node $out/bin/jellystat \
+      --chdir ${pkgs.jellystat}/share/jellystat/backend \
+      --add-flags ${pkgs.jellystat}/share/jellystat/backend/server.js
+  '';
 in
 {
   imports = [ ./notify.nix ];
@@ -38,6 +61,7 @@ in
 
   services.jellystat = {
     enable = true;
+    package = jellystat;
     # 3000 as the container published it: LAN and tailnet only (the Fritz!Box forwards nothing
     # but Caddy's ports). Tailnet clients come in through the tailscale container's userspace proxy.
     openFirewall = true;
