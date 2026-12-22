@@ -428,11 +428,9 @@ in
         ];
         environment = {
           NIX_PATH = nixPath;
-          # BURN-IN ONLY, remove after `nas-cutover-first-boot --finalize` (installer RUNBOOK):
-          # a real run pulls and recreates allowlisted containers and prunes their :sw-rollback
-          # images, which would break a later rollback to UGOS (images gone, databases migrated
-          # forward).
-          DRY_RUN = "1";
+          # No DRY_RUN since 2026-12-22: the run auto-updates the allowlisted containers and the
+          # agent reports. (DRY_RUN=1 during the burn-in kept their :sw-rollback images for a
+          # rollback to UGOS, which the data has long since moved past.)
         };
         # It recreates containers from the compose dirs on pool2.
         unitConfig = needs [

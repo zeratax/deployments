@@ -317,7 +317,8 @@ smbpasswd copy. Keep `/volume2/nixos-migration` (records, state, the installer t
 them. **security-watch runs with `DRY_RUN=1` during the burn-in** (`../user-services.nix`): a
 real run would pull and recreate allowlisted containers and prune their `:sw-rollback` images,
 which a later rollback to UGOS needs. Remove that line once the burn-in is over (after
-`--finalize`).
+`--finalize`). On this NAS it was removed on 2026-12-22, before `--finalize`: by then the data
+(Immich 4 on the native Postgres, homes on the NVMe, Sonarr 5) had moved past any UGOS rollback.
 
 ## 6. Rollback
 
