@@ -93,15 +93,17 @@
     jobs = {
       environmentFile = config.sops.secrets."media-vote-jobs-env".path;
       # qBittorrent on the LAN IP. A connection from the host to its own LAN IP is DNATed by
-      # docker's OUTPUT rule to the container (gluetun, 172.20.0.11 on the compose network
-      # 172.20.0.0/16, created 2025-12-01), and systemd's IP filter (cgroup egress BPF) runs
-      # after that DNAT, so it sees the container address; both are allowed. Loopback needs
-      # nothing extra: docker's userland proxy answers 127.0.0.1 itself. (Not verifiable
-      # without root before the deploy: the first `systemctl start media-vote-candidates`, which
-      # lists every torrent, shows it.)
+      # docker's OUTPUT rule to the container, and systemd's IP filter (cgroup egress BPF) runs
+      # after that DNAT, so it sees the container address; both are allowed. qBittorrent lives in
+      # gluetun's namespace on the compose network arr-stack_default, 192.168.0.0/20 (not pinned
+      # in the compose file; recreated 2026-12-22 17:57 and got the same subnet). Checked
+      # 2026-12-22 with systemd-run under this filter: with the subnet GET /api/v2/app/version
+      # → 200, without it a timeout. If the network ever gets another subnet, the jobs fail
+      # closed (timeout, onFailure push). Loopback needs nothing extra: docker's userland proxy
+      # answers 127.0.0.1 itself (Radarr, Sonarr, Seerr, Jellyfin).
       extraAllowedAddresses = [
         "192.168.178.161/32"
-        "172.20.0.0/16"
+        "192.168.0.0/20"
       ];
       supplementaryGroups = [ "admin" ];
     };
