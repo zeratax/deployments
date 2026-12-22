@@ -41,7 +41,11 @@ in
     # 3000 as the container published it: LAN and tailnet only (the Fritz!Box forwards nothing
     # but Caddy's ports). Tailnet clients come in through the tailscale container's userspace proxy.
     openFirewall = true;
-    settings.TZ = "Europe/Berlin";
+    settings = {
+      TZ = "Europe/Berlin";
+      # IPv4 and IPv6, as the docker-proxy listened (the module's default is 0.0.0.0).
+      JS_LISTEN_IP = "::";
+    };
     # The container's secret, so existing logins and API keys stay valid.
     secretFiles.JWT_SECRET = config.sops.secrets."jellystat-jwt".path;
   };

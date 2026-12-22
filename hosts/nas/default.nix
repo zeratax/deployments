@@ -27,6 +27,8 @@
     ./immich.nix # native Immich (IMMICH-CUTOVER.md)
     ./paperless.nix # native Paperless (PAPERLESS-CUTOVER.md)
     ./jellystat.nix # native Jellystat (cutover steps in the file)
+    ./tailscale.nix # native tailscale, TUN (cutover steps in the file)
+    ./ddns.nix # A/AAAA for dmnd.sh + abdinghoff.org, replacing the hetzner_ddns containers
     ./archive-browser.nix # production archive-browser (module from the archive-browser flake)
     ./media-vote.nix # vote.dmnd.sh: ratings, deletion candidates, Leaving soon (dry run)
     ./caddy.nix # the edge, replacing the Traefik container (CADDY-CUTOVER.md)
