@@ -109,8 +109,16 @@ else
   echo "   WARN: paperless failed: no running paperless-db container and no restored native database"
   paperless_dump_failed=1
 fi
-# jellystat's dump stays a warning, as before.
-dump jellystat jellystat-db jellystat
+# jellystat's dump stays a warning, as before. The container while it runs (before the cutover,
+# after a rollback), else the native database once it holds the restored data (jellystat.nix).
+if [ "$(docker inspect -f '{{.State.Running}}' jellystat-db 2>/dev/null)" = true ]; then
+  dump jellystat jellystat-db jellystat
+elif [ "$(runuser -u postgres -- psql -h /run/postgresql -d jellystat -Atc "select count(*) > 0 from jf_playback_activity" 2>/dev/null || true)" = t ]; then
+  dump_cmd jellystat runuser -u postgres -- pg_dump -h /run/postgresql --create jellystat
+else
+  echo "-- dump jellystat"
+  echo "   WARN: jellystat failed: no running jellystat-db container and no restored native database"
+fi
 
 # Every other database fails the run when its dump fails (like Immich and Paperless above) and
 # keeps its previous dump. The names end up in status.json ("failed_dumps").

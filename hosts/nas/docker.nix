@@ -115,7 +115,6 @@ in
       5055 # seerr
       8096 # jellyfin
       2283 # immich
-      3000 # jellystat
       3333 # ghostfolio
       8088 # firefly
       8089 # fints-importer
