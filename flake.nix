@@ -14,6 +14,12 @@
       url = "github:NixOS/nixpkgs/f4a03c008967841f2a0b3cb7c436fc6fc31671f6";
       flake = false;
     };
+    # Immich 4, package and NixOS module (hosts/nas/immich.nix), before nixpkgs-nas has it: a
+    # nixos-unstable-small commit, so Hydra has built it. Drop once nixpkgs-nas reaches 4.x.
+    nixpkgs-immich = {
+      url = "github:NixOS/nixpkgs/ffe81c1c3387509a8f9d2062a62847df3b723caf";
+      flake = false;
+    };
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";
 
     disko = {
@@ -67,7 +73,13 @@
   };
 
   outputs =
-    { self, nixpkgs, deploy-rs, dotfiles, ... }@inputs:
+    {
+      self,
+      nixpkgs,
+      deploy-rs,
+      dotfiles,
+      ...
+    }@inputs:
     let
       system = "x86_64-linux";
       deployLib = deploy-rs.lib.${system};

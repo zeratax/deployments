@@ -16,8 +16,19 @@
 #
 # The module is enabled with immich-server held back by a stamp file: a first start on an empty
 # database would run the migrations and create the schema the restore then collides with.
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  inputs,
+  ...
+}:
 let
+  # Immich 4 before nixpkgs-nas has it: package AND module from the nixpkgs-immich input (flake.nix).
+  # The v4 module differs (no `settings = null`, the ML URL is IMMICH_CONFIG_MACHINE_LEARNING_URLS),
+  # so the 3.x module from nixpkgs-nas cannot drive the 4.x package. Drop both once nixpkgs-nas has 4.x.
+  immichSrc = inputs.nixpkgs-immich;
+  immichPkgs = import immichSrc { inherit (pkgs.stdenv.hostPlatform) system; };
   mediaSource = "/volume1/Media/Photos";
   # Thumbnails and transcoded video are regenerable and rewritten by every upload and job, so they
   # live on the NVMe, bound over their /data paths: the DB keeps its /data/thumbs/... paths. A btrfs
@@ -40,7 +51,11 @@ let
   ];
 in
 {
-  imports = [ ./notify.nix ];
+  disabledModules = [ "services/web-apps/immich.nix" ];
+  imports = [
+    ./notify.nix
+    "${immichSrc}/nixos/modules/services/web-apps/immich.nix"
+  ];
 
   # Pinned: the files on the pool are owned by these ids (users.nix: the ids are load-bearing).
   # Not in users.nix' map: its assertions would fail on every VM that does not import this module.
@@ -53,7 +68,7 @@ in
   assertions = [
     {
       assertion =
-        config.services.immich.package.version == "3.4.2"
+        config.services.immich.package.version == "4.0.1"
         && config.services.postgresql.package.psqlSchema == "18"
         && config.services.postgresql.package.pkgs.vectorchord.version == "1.1.1";
       message = "Immich/postgres/vchord changed: dump first, then bump this deliberately (services/immich.md).";
@@ -62,8 +77,8 @@ in
 
   services.immich = {
     enable = true;
-    # 2283 stays as today: published to the LAN and reached by Traefik through the docker gateway.
-    # network.nix lets the docker bridges in, the Fritz!Box forwards only 80/443.
+    # 2283 stays as today: LAN clients use it directly, Caddy proxies photos.abdinghoff.org to
+    # 127.0.0.1:2283. The Fritz!Box forwards only Caddy's ports.
     # "": all interfaces including IPv6, as the docker-proxy has it today.
     host = "";
     port = 2283;
@@ -72,8 +87,13 @@ in
     # Reaches the module's commonServiceConfig, so both units (server + ML) get it.
     accelerationDevices = [ "/dev/dri/renderD128" ];
     environment.TZ = config.time.timeZone;
-    # null: admin settings stay in the DB (system_metadata), as with the containers.
-    settings = null;
+    package = immichPkgs.immich;
+    # Admin settings stay in the DB (system_metadata) and editable in the web UI: v4 layers env >
+    # config file > DB, and the module's config file only fixes newVersionCheck.enabled = false.
+    # (v3 needed `settings = null` for that; v4's module no longer accepts null.)
+    # v4 can download newer model exports ("v2"); keep the ones the existing CLIP and face
+    # embeddings were made with until a deliberate switch (then re-run smart search + faces).
+    machine-learning.environment.MACHINE_LEARNING_MODEL_REVISION = "main";
   };
 
   systemd.services.immich-server = {

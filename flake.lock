@@ -782,6 +782,23 @@
         "type": "github"
       }
     },
+    "nixpkgs-immich": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797958690,
+        "narHash": "sha256-2pJhkEkZ3Pz6KNF1GfdcaPlzGO0WbijWihMIXruUTkY=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "ffe81c1c3387509a8f9d2062a62847df3b723caf",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "ffe81c1c3387509a8f9d2062a62847df3b723caf",
+        "type": "github"
+      }
+    },
     "nixpkgs-lib": {
       "locked": {
         "lastModified": 1772328832,
@@ -1104,6 +1121,7 @@
         "nixos-hardware": "nixos-hardware",
         "nixpkgs": "nixpkgs_7",
         "nixpkgs-gotenberg8": "nixpkgs-gotenberg8",
+        "nixpkgs-immich": "nixpkgs-immich",
         "nixpkgs-nas": "nixpkgs-nas",
         "nixpkgs-unstable": "nixpkgs-unstable",
         "quickshell": "quickshell",
