@@ -97,6 +97,17 @@ let
       zone = "abdinghoff";
       proxy = "reverse_proxy 127.0.0.1:5232";
     };
+    "roam.abdinghoff.org" = {
+      zone = "abdinghoff";
+      # Pi Roam (container /volume2/docker/pi-roam, published on loopback). Roam refuses Hosts
+      # not listed in its Public address settings, so the name must be added there too.
+      # Streams agent output: flush at once.
+      proxy = ''
+        reverse_proxy 127.0.0.1:8799 {
+        		flush_interval -1
+        	}'';
+      extra = ''header X-Robots-Tag "${robots}"'';
+    };
     "smart.abdinghoff.org" = {
       zone = "abdinghoff";
       # HA on the LAN over plain HTTP (Host passes through unchanged). Websockets need nothing
