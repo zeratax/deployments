@@ -52,6 +52,10 @@
       inputs.nixpkgs.follows = "nixpkgs-nas";
     };
 
+    # Determinate Nix (determinate-nixd + FlakeHub Cache), same pattern as nixos-config; NAS only
+    # for now. No `follows` on nixpkgs: Determinate says that causes FlakeHub Cache misses.
+    determinate.url = "https://flakehub.com/f/DeterminateSystems/determinate/*";
+
     # ── surface desktop inputs (migrated from the old nixos-config flake) ──
     niri = {
       url = "github:sodiboo/niri-flake";

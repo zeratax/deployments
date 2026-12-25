@@ -8,6 +8,10 @@
   imports = [
     inputs.disko.nixosModules.disko
     inputs.sops-nix.nixosModules.sops
+    # Determinate Nix: determinate-nixd owns /etc/nix/nix.conf, our nix.settings land in the
+    # included nix.custom.conf. FlakeHub Cache becomes a substituter once root has run
+    # `determinate-nixd login` (done by hand; the token never goes into this repo).
+    inputs.determinate.nixosModules.default
     ./notify.nix # push alerts via Home Assistant; the modules that use it import it as well
     ./base.nix
     ./hardware.nix # imports ./fans.nix
