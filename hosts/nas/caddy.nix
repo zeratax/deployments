@@ -107,11 +107,11 @@ let
     };
     "roam.abdinghoff.org" = {
       zone = "abdinghoff";
-      # Pi Roam (container /volume2/docker/pi-roam, published on loopback). Roam refuses Hosts
+      # Pi Roam, native (pi-roam.nix, loopback only; the container on 8799 until 2026-12-26). Roam refuses Hosts
       # not listed in its Public address settings, so the name must be added there too.
       # Streams agent output: flush at once.
       proxy = ''
-        reverse_proxy 127.0.0.1:8799 {
+        reverse_proxy 127.0.0.1:8801 {
         		flush_interval -1
         	}'';
       extra = ''header X-Robots-Tag "${robots}"'';

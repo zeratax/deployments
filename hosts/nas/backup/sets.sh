@@ -15,7 +15,8 @@
 {
   SNAPSHOT_HOST=NAS
   # jonaa's home: the pool2 subvolume mounted at /home/jonaa, read by its path on the pool2 mount
-  MAIN_SET=(/volume2/@home/jonaa /volume1/Media/Photos /volume1/Paperless /volume2/docker)
+  # /var/lib/pi-roam: the native Pi Roam (household agents, its store also dumped by backup.sh)
+  MAIN_SET=(/volume2/@home/jonaa /volume1/Media/Photos /volume1/Paperless /volume2/docker /var/lib/pi-roam)
   IRREPLACEABLE=(/volume1/Resources /volume1/Games/Saves /volume1/Archive/tm-geoshots /volume1/Projects)
   IRREPLACEABLE_EXCLUDES=(--exclude '**/#recycle')
 }

@@ -1,11 +1,14 @@
 # Pi Roam as a native service, replacing the container /volume2/docker/pi-roam (design: vault
 # "hosts/nas/Pi Roam on NixOS"). Package: pkgs/pi-roam (npm, unpatched).
 #
-# Stage 1: runs NEXT TO the container, with its own fresh data, on 127.0.0.1:8801. Caddy still
-# points roam.abdinghoff.org at the container (8799). Open it through a tunnel:
-#   ssh -L 8801:127.0.0.1:8801 jonaa@192.168.178.161   then http://localhost:8801
-#   (owner link: `sudo -u roam pi-roam login --link` on the NAS; HOME is set by sudo -u's -H)
-# The Anthropic sign-in calls back to 127.0.0.1:53692, which the container holds while it runs.
+# Serves roam.abdinghoff.org (Caddy -> 127.0.0.1:8801) since the cutover of 2026-12-26: the
+# container's whole Pi (store, vault key, sessions, ~/work, ha-config) was copied into /var/lib/pi-roam,
+# so its people (Ingo too) and their sign-ins carried over; the container is stopped, its data kept.
+#   owner link: `sudo -u roam -H /etc/profiles/per-user/roam/bin/pi-roam login --link` on the NAS
+# - /home/pi inside the service is roam's home (BindPaths): what came from the container keeps its
+#   paths (sessions' folders, the house plugins' `dir:` sources, mcp.json's ha-mcp, ~/house-notes).
+# - House notes / journal: pi-roam-sync.nix (root) writes ~/house-notes (root's, read-only for agents)
+#   and copies ~/house-journal into the vault.
 #
 # - User `roam` (1120), not jonaa, not root, not in `docker` (that would be root), no sudo
 #   (NoNewPrivileges). Home /var/lib/pi-roam on the NVMe system disk; ProtectHome hides /home.
@@ -86,6 +89,11 @@ let
     token=$(cat ${github.tokenFile} 2>/dev/null) || exit 0
     printf 'username=x-access-token\npassword=%s\n' "$token"
   '';
+  jjConfig = pkgs.writeText "pi-roam-jj-config.toml" ''
+    [user]
+    name = "${github.botName}"
+    email = "${github.botEmail}"
+  '';
   gitConfig = pkgs.writeText "pi-roam-gitconfig" ''
     [user]
     	name = ${github.botName}
@@ -125,6 +133,7 @@ in
       allowSources = [
         # Plugins agents make: repositories anywhere in roam's home (`pi-roam plugin install ~/work/x`).
         { folder = home; }
+        { folder = "/home/pi"; } # the same folder, as sources installed in the container name it
         { git = "github.com/zeratax/*"; }
         # Automation (scheduled runs, HA proposals); the house copy only existed to allow Roam 1.10.
         { git = "github.com/badlogic/pi-roam-automation"; }
@@ -178,12 +187,43 @@ in
     };
   };
 
-  # roam's git identity and credentials (a link to the store: agents can't edit it in place).
+  # roam's git and jj identity and credentials (links to the store: agents can't edit them in place).
   systemd.tmpfiles.rules = [
     "d ${home}/.config 0700 roam roam -"
     "d ${home}/.config/git 0700 roam roam -"
     "L+ ${home}/.config/git/config - - - - ${gitConfig}"
+    "d ${home}/.config/jj 0700 roam roam -"
+    "L+ ${home}/.config/jj/config.toml - - - - ${jjConfig}"
+    # pi-roam-sync.nix: root writes the notes (agents only read), roam writes the journal.
+    "d ${home}/house-notes 0755 root root -"
+    "d ${home}/house-journal 0700 roam roam -"
   ];
+
+  # The read-only clone of the HA config, kept current as the container's entrypoint did (now over
+  # HTTPS with the App token instead of a deploy key).
+  systemd.services.pi-roam-ha-config-pull = {
+    description = "Pull Pi Roam's clone of home-assistant-config";
+    after = [ "pi-roam-github-token.service" ];
+    unitConfig.ConditionPathIsDirectory = "${home}/ha-config/.git";
+    environment.HOME = home;
+    serviceConfig = {
+      Type = "oneshot";
+      User = "roam";
+      Group = "roam";
+      ExecStart = "${lib.getExe pkgs.git} -C ${home}/ha-config pull -q --ff-only";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ReadWritePaths = [ "${home}/ha-config" ];
+      PrivateTmp = true;
+    };
+  };
+  systemd.timers.pi-roam-ha-config-pull = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "5min";
+      OnUnitActiveSec = "15min";
+    };
+  };
 
   systemd.services.pi-roam = {
     description = "Pi Roam agent server";
@@ -250,7 +290,9 @@ in
       NoNewPrivileges = true;
       ProtectSystem = "strict";
       ReadWritePaths = [ home ];
-      ProtectHome = true;
+      # /home: an empty tmpfs, except /home/pi = roam's home (the container's paths, see the top).
+      ProtectHome = "tmpfs";
+      BindPaths = [ "${home}:/home/pi" ];
       PrivateTmp = true;
       ProtectKernelTunables = true;
       ProtectKernelModules = true;
