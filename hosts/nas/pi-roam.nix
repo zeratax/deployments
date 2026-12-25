@@ -11,9 +11,11 @@
 #   (NoNewPrivileges). Home /var/lib/pi-roam on the NVMe system disk; ProtectHome hides /home.
 # - `pi-roam start` runs Roam's own supervisor, so restarts from the Plugins page and the agents'
 #   restart tool work (`pi-roam server` would run without it).
-# - Device policy /etc/pi/pi.json: no plugin folders of the owner's (agents run as `roam` and could
-#   edit them, and the server runs what is in them); only the allowed sources install; no Radius
-#   relay (public access goes through Caddy).
+# - Device policy /etc/pi/pi.json: agents may make plugins (Jona, 2026-12-25: without that Roam is
+#   of little use), so the owner's plugin folder loads and `dir:` sources anywhere in roam's home
+#   install. Accepted risk: an agent can run code in the server, which holds the sign-ins. Sources
+#   from elsewhere only from zeratax's GitHub and the Automation plugin; no Radius relay (public
+#   access goes through Caddy).
 # - GitHub as the App "Pi Roam Bot" through short-lived installation tokens (see `github` below).
 {
   config,
@@ -120,8 +122,10 @@ in
   # only writability by others is refused).
   environment.etc."pi/pi.json".text = builtins.toJSON {
     plugins = {
-      ownFolder = false;
       allowSources = [
+        # Plugins agents make: repositories anywhere in roam's home (`pi-roam plugin install ~/work/x`).
+        { folder = home; }
+        { git = "github.com/zeratax/*"; }
         # Automation (scheduled runs, HA proposals); the house copy only existed to allow Roam 1.10.
         { git = "github.com/badlogic/pi-roam-automation"; }
       ];
