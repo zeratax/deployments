@@ -14,6 +14,7 @@
 # - Device policy /etc/pi/pi.json: no plugin folders of the owner's (agents run as `roam` and could
 #   edit them, and the server runs what is in them); only the allowed sources install; no Radius
 #   relay (public access goes through Caddy).
+# - GitHub as the App "Pi Roam Bot" through short-lived installation tokens (see `github` below).
 {
   config,
   lib,
@@ -24,8 +25,85 @@ let
   port = 8801;
   home = "/var/lib/pi-roam";
   roam = pkgs.pi-roam;
+
+  # GitHub: the App "Pi Roam Bot" (installed on all of zeratax's repos; Contents, Pull requests,
+  # Artifact metadata; no Workflows). `main` everywhere needs a PR with one approval, and the App
+  # is on no bypass list (vault: hosts/nas/Pi Roam on NixOS § 4). `roam` never sees the App's key:
+  # pi-roam-github-token (root, no capabilities) mints a 1 h installation token every 45 min into
+  # /run/pi-roam-github/token (root:roam 0640); git and gh read only that.
+  github = {
+    appId = 6396725;
+    installationId = 197494722;
+    botName = "pi-roam-bot[bot]";
+    botEmail = "373665756+pi-roam-bot[bot]@users.noreply.github.com";
+    tokenFile = "/run/pi-roam-github/token";
+  };
+
+  mintToken = pkgs.writeShellApplication {
+    name = "pi-roam-github-token";
+    runtimeInputs = with pkgs; [
+      openssl
+      curl
+      jq
+      coreutils
+    ];
+    text = ''
+      key=${config.sops.secrets."pi-roam-github-app-key".path}
+      b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+      now=$(date +%s)
+      h=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+      p=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "${toString github.appId}" | b64url)
+      s=$(printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -binary -sign "$key" | b64url)
+      # The JWT goes in on stdin, never into argv.
+      resp=$(printf 'Authorization: Bearer %s.%s.%s\n' "$h" "$p" "$s" \
+        | curl -fsS --retry 3 -X POST -H @- \
+            -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "https://api.github.com/app/installations/${toString github.installationId}/access_tokens")
+      token=$(jq -r '.token // empty' <<<"$resp")
+      expires=$(jq -r '.expires_at // empty' <<<"$resp")
+      if [ -z "$token" ]; then
+        echo "GitHub's answer has no token" >&2
+        exit 1
+      fi
+      tmp=$(mktemp -p "$RUNTIME_DIRECTORY" .token.XXXXXX)
+      printf '%s' "$token" >"$tmp"
+      chmod 0640 "$tmp"
+      mv -f "$tmp" "$RUNTIME_DIRECTORY/token"
+      echo "installation token renewed, expires $expires"
+    '';
+  };
+
+  # git: answers only for github.com, with the current installation token.
+  gitCredential = pkgs.writeShellScript "pi-roam-git-credential" ''
+    [ "$1" = get ] || exit 0
+    host=
+    while IFS= read -r line && [ -n "$line" ]; do
+      case $line in host=*) host=''${line#host=} ;; esac
+    done
+    [ "$host" = github.com ] || exit 0
+    token=$(cat ${github.tokenFile} 2>/dev/null) || exit 0
+    printf 'username=x-access-token\npassword=%s\n' "$token"
+  '';
+  gitConfig = pkgs.writeText "pi-roam-gitconfig" ''
+    [user]
+    	name = ${github.botName}
+    	email = ${github.botEmail}
+    [credential "https://github.com"]
+    	helper = ${gitCredential}
+  '';
+
+  # gh with the current installation token (the token changes every 45 min, so no gh login).
+  ghWithToken = pkgs.writeShellScriptBin "gh" ''
+    if ! token=$(cat ${github.tokenFile} 2>/dev/null); then
+      echo "gh: no GitHub App token in ${github.tokenFile} (see pi-roam-github-token.service)" >&2
+      exit 1
+    fi
+    GH_TOKEN=$token exec ${lib.getExe pkgs.gh} "$@"
+  '';
 in
 {
+  imports = [ ./notify.nix ];
+
   users.groups.roam.gid = 1120;
   users.users.roam = {
     isSystemUser = true;
@@ -51,11 +129,69 @@ in
     };
   };
 
+  sops.secrets."pi-roam-github-app-key" = {
+    sopsFile = ./secrets/pi-roam-github-app.pem; # the App's private key, sops binary format
+    format = "binary"; # root 0400: only pi-roam-github-token reads it
+  };
+
+  systemd.services.pi-roam-github-token = {
+    description = "GitHub App installation token for Pi Roam (Pi Roam Bot)";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    onFailure = [ config.nas.notify.onFailure ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = lib.getExe mintToken;
+      # root only to read the 0400 key; no capabilities, so nothing beyond root's own files.
+      User = "root";
+      Group = "roam";
+      RuntimeDirectory = "pi-roam-github"; # root:roam 0750, kept between runs
+      RuntimeDirectoryMode = "0750";
+      RuntimeDirectoryPreserve = true;
+      UMask = "0027";
+      CapabilityBoundingSet = "";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      ProtectKernelTunables = true;
+      ProtectKernelModules = true;
+      ProtectControlGroups = true;
+      RestrictAddressFamilies = [
+        "AF_INET"
+        "AF_INET6"
+        "AF_UNIX"
+      ];
+      SystemCallArchitectures = "native";
+    };
+  };
+  systemd.timers.pi-roam-github-token = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "1min";
+      OnUnitActiveSec = "45min"; # tokens last 1 h
+    };
+  };
+
+  # roam's git identity and credentials (a link to the store: agents can't edit it in place).
+  systemd.tmpfiles.rules = [
+    "d ${home}/.config 0700 roam roam -"
+    "d ${home}/.config/git 0700 roam roam -"
+    "L+ ${home}/.config/git/config - - - - ${gitConfig}"
+  ];
+
   systemd.services.pi-roam = {
     description = "Pi Roam agent server";
     documentation = [ "https://pi.dev/roam" ];
-    after = [ "network-online.target" ];
-    wants = [ "network-online.target" ];
+    after = [
+      "network-online.target"
+      "pi-roam-github-token.service"
+    ];
+    wants = [
+      "network-online.target"
+      "pi-roam-github-token.service"
+    ];
     wantedBy = [ "multi-user.target" ];
     # What agents in local sessions use; the folder VMs bring their own.
     path = with pkgs; [
@@ -77,7 +213,7 @@ in
       git
       jujutsu
       openssh
-      gh
+      ghWithToken
       curl
       jq
       ripgrep
