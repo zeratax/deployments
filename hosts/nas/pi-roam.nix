@@ -144,22 +144,11 @@ in
 
   # Home Assistant with full access (Jona, 2026-12-26: not just what Assist exposes): the HA-MCP
   # integration inside HA (ha-mcp 9.5.0, acting as an HA administrator account, local network only).
-  # Its local secret URL is the credential, so the administrator's mcp.json (wins over the Pi's own
-  # entry of the same name, the old Assist-only `ha-mcp` bridge) is rendered at activation, root:roam
-  # 0440: agents use the server but can't change the entry, and the URL is on no command line.
-  sops.secrets."pi-roam-ha-mcp-url" = {
-    sopsFile = ./secrets/pi-roam-ha-mcp-url; # http://<HA>:9584/private_…, sops binary format
-    format = "binary";
-  };
-  sops.templates."pi-roam-mcp.json" = {
-    content = builtins.toJSON {
-      mcpServers.home-assistant.url = config.sops.placeholder."pi-roam-ha-mcp-url";
-    };
-    owner = "root";
-    group = "roam";
-    mode = "0440";
-  };
-  environment.etc."pi/mcp.json".source = config.sops.templates."pi-roam-mcp.json".path;
+  # NOT configured here: entries of /etc/pi/mcp.json (and of the Pi's own mcp.json) are servers at
+  # Global, and Global's tools reach every folder below. The server is a thing in the "Home Assistant"
+  # folder's Settings, so only that folder's sessions get the HA admin tools (folders get only what
+  # their project needs; Global is for administration). Its URL, the credential, is kept encrypted in
+  # ./secrets/pi-roam-ha-mcp-url (sops binary) as the record, deployed nowhere.
 
   sops.secrets."pi-roam-github-app-key" = {
     sopsFile = ./secrets/pi-roam-github-app.pem; # the App's private key, sops binary format
