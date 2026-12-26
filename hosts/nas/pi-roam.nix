@@ -28,6 +28,7 @@
 let
   port = 8801;
   home = "/var/lib/pi-roam";
+  haFolder = "${home}/homeassistant"; # the Home Assistant project's folder
   roam = pkgs.pi-roam;
 
   # GitHub: the App "Pi Roam Bot" (installed on all of zeratax's repos; Contents, Pull requests,
@@ -230,25 +231,46 @@ in
     "L+ ${home}/.config/jj/config.toml - - - - ${jjConfig}"
   ];
 
-  # The read-only clone of the HA config, kept current as the container's entrypoint did (now over
-  # HTTPS with the App token instead of a deploy key).
-  systemd.services.pi-roam-ha-config-pull = {
-    description = "Pull Pi Roam's clone of home-assistant-config";
+  # The Home Assistant folder's own working copy shows what runs: the HA box commits its /config
+  # (UI changes and .storage included) to GitHub several times a day, and this moves the folder to the
+  # newest main, so every HA session starts with the current config. Edits happen only in jj
+  # workspaces (changes/<slug>, one per pull request); in the folder's VM the working copy is
+  # read-only (roam-vms.nix). A working copy someone edited anyway is left alone and logged.
+  systemd.services.pi-roam-ha-live = {
+    description = "Move Pi Roam's Home Assistant folder to the newest main";
     after = [ "pi-roam-github-token.service" ];
-    unitConfig.ConditionPathIsDirectory = "${home}/ha-config/.git";
+    unitConfig.ConditionPathIsDirectory = "${haFolder}/.jj";
     environment.HOME = home;
+    path = [
+      pkgs.jujutsu
+      pkgs.git # jj git fetch runs git, with roam's credential helper (the App token)
+    ];
+    script = ''
+      cd ${haFolder}
+      jj() { command jj --no-pager --color=never "$@"; }
+      jj git fetch --quiet
+      at=$(jj log --no-graph -r @ -T 'if(empty && description == "", "clean", "edited")')
+      if [ "$at" != clean ]; then
+        echo "the working copy holds edits (jj st); not moving it" >&2
+        exit 0
+      fi
+      if [ "$(jj log --no-graph -r @- -T commit_id)" != "$(jj log --no-graph -r main@origin -T commit_id)" ]; then
+        jj new --quiet main@origin
+        echo "now at $(jj log --no-graph -r @- -T 'commit_id.short() ++ " " ++ description.first_line()')"
+      fi
+    '';
     serviceConfig = {
       Type = "oneshot";
       User = "roam";
       Group = "roam";
-      ExecStart = "${lib.getExe pkgs.git} -C ${home}/ha-config pull -q --ff-only";
+      UMask = "0077";
       NoNewPrivileges = true;
       ProtectSystem = "strict";
-      ReadWritePaths = [ "${home}/ha-config" ];
+      ReadWritePaths = [ haFolder ];
       PrivateTmp = true;
     };
   };
-  systemd.timers.pi-roam-ha-config-pull = {
+  systemd.timers.pi-roam-ha-live = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "5min";

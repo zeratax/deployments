@@ -13,8 +13,9 @@
 #   judges idleness itself: nothing of pi's but sshd and pi-env for 30 min ->
 #   poweroff. The proxy stops with it (BindsTo) and the socket waits for the next connection.
 # - Shares (virtiofs; uid 1120 is roam on the NAS and pi in the VM, so files keep their owner):
-#   the folder /home/pi/homeassistant (rw) and ~/ha-config (ro), at the paths Roam's sessions
-#   already use; from the vault, at its paths under ~/atlas, hosts/homeassistant (rw, its AGENTS
+#   the folder /home/pi/homeassistant, its working copy read-only (what runs on the HA box), its
+#   repository and changes/ (jj workspaces) writable; from the vault, at its paths under ~/atlas,
+#   hosts/homeassistant (rw, its AGENTS
 #   ro), projects/house-plan (ro) and the friction log AGENTS/friction (rw, every VM); the NAS's
 #   /nix/store (ro, with a writable
 #   overlay on a disk image, so `nix run` works); /run/roam-ha (ro: the GitHub token, influx.env);
@@ -35,6 +36,7 @@
 let
   name = "roam-ha";
   roamHome = "/var/lib/pi-roam"; # pi-roam.nix
+  haFolder = "${roamHome}/homeassistant"; # the Home Assistant project's folder (pi-roam.nix)
   vault = "${roamHome}/atlas"; # pi-roam-vault.nix: the idmapped mount of jonaa's vault
   # Every folder VM: the vault-wide friction log, read-write (Jona, 2026-12-26: every session can
   # always write down what got in its way), at the path main sessions use; its template read-only.
@@ -160,19 +162,30 @@ in
               proto = "virtiofs";
               readOnly = true;
             }
+            # The folder: its working copy is what runs on the HA box, kept at the newest main by
+            # pi-roam-ha-live on the NAS, so read-only here; edits only in jj workspaces under
+            # changes/. jj needs the repository itself (.jj, and .git: it is colocated) writable.
             {
               tag = "homeassistant";
-              source = "${roamHome}/homeassistant";
+              source = haFolder;
               mountPoint = "/home/pi/homeassistant";
-              proto = "virtiofs";
-            }
-            {
-              tag = "ha-config";
-              source = "${roamHome}/ha-config";
-              mountPoint = "/home/pi/ha-config";
               proto = "virtiofs";
               readOnly = true;
             }
+          ]
+          ++ map
+            (dir: {
+              tag = "homeassistant-${lib.removePrefix "." dir}";
+              source = "${haFolder}/${dir}";
+              mountPoint = "/home/pi/homeassistant/${dir}";
+              proto = "virtiofs";
+            })
+            [
+              ".jj"
+              ".git"
+              "changes"
+            ]
+          ++ [
             # The vault (pi-roam-vault.nix: roam's view, so pi writes as jonaa), at the paths main
             # sessions see under ~/atlas. The folder's own notes read-write, all of them (Jona,
             # 2026-12-26: it needs to know about the people too); its AGENTS read-only, mounted over
@@ -322,11 +335,6 @@ in
           "L+ /home/pi/.config/jj/config.toml - - - - ${piRoamGithub.jjConfig}"
           "d /home/pi/.config/house 0755 pi pi -"
           "L+ /home/pi/.config/house/influx.env - - - - /run/roam/influx.env"
-          # AGENTS.md sources this for GH_TOKEN; here it is the VM's App token, no personal token.
-          "L+ /home/pi/.config/house/github.env - - - - ${pkgs.writeText "github.env" ''
-            GH_TOKEN=$(cat /run/roam/token 2>/dev/null)
-            export GH_TOKEN
-          ''}"
         ];
 
         # Idle: pi's processes other than sshd and pi-env's daemon, checked every minute.
