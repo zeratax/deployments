@@ -31,6 +31,8 @@ import ./vm.nix {
     done
   '';
   guestTmpfiles = [
+    # Made by root for the mounts below it; tmpfiles refuses to follow pi's ~ into a directory of root's.
+    "d /home/pi/atlas 0755 pi pi -"
     "d /home/pi/atlas/services 0755 pi pi -"
     "L+ /home/pi/atlas/services/arr-stack.md - - - - /run/roam/arr-stack.md"
     "d /home/pi/atlas/hosts 0755 pi pi -"
