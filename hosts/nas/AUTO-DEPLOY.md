@@ -16,6 +16,26 @@ Merging a PR to `main` decides **what** goes live on the NAS. A **lane** decides
    release once one of the requests it covers is due by its lane, and reports every step back to
    GitHub as a deployment status.
 
+## App bumps
+
+archive-browser is a flake input of this repository, so an app change used to need two merges: the app
+PR, then a bump of `flake.lock` here. `.github/workflows/app-bump.yml` does the second one itself.
+Every 10 minutes (or by hand: Actions → App bump → Run workflow, with "dry run" to only check and
+build) it takes the newest commit of the app's `main` and bumps to it if:
+
+1. the app's CI on that commit is green (while it runs, the bump waits; a red one is skipped);
+2. every new commit on the app's `main` since the locked one came from a PR that an admin of the app
+   merged (first-parent history, so merge, squash and rebase merges all count);
+3. `nix flake update <input>` changes nothing in `flake.lock` but that input's own entries (the graphs
+   are compared from the root, so renumbered node names don't matter);
+4. the NAS builds with it (the closure goes to FlakeHub Cache, so the publish on `main` only
+   downloads it).
+
+Then it pushes `bump/<input>`, opens or updates that PR, labels it `deploy:asap` and merges it. Every
+app bump goes `asap`: merging the app PR is the approval, and waiting for the night would only delay
+it. If check 2 fails, the PR stays open for a review instead. Its text names the upstream PRs by number
+only: this repository is public, archive-browser is private.
+
 ## Lanes
 
 | Lane | Waits for | How to ask |
@@ -25,8 +45,10 @@ Merging a PR to `main` decides **what** goes live on the NAS. A **lane** decides
 | `now` | only hard locks | comment `/deploy now` on the merged PR, when an `asap` deploy has waited too long |
 
 - Labels and comments count only when a repository admin made them (the workflow asks GitHub for the
-  actor's permission; for a label it checks whoever added it last). Agents don't pick a lane: they
-  write "Suggest ASAP: <why>" in the PR description, and the owner decides where they decide the merge.
+  actor's permission; for a label it checks whoever added it last). One exception: the app-bump App
+  labels its own bumps `deploy:asap` (see App bumps), and that label counts too. Agents don't pick a
+  lane: they write "Suggest ASAP: <why>" in the PR description, and the owner decides where they
+  decide the merge.
 - A release usually carries several merged PRs. It takes the most urgent lane among the pending
   requests it covers.
 - **The lane changes when, never what.** Every lane applies only the CI-built release of `main`, and
@@ -111,6 +133,7 @@ with the next one.
 | Private FlakeHub release with resolved store paths | same workflow, job `publish` | every push to `main`, after `build` passed |
 | Deployment requests with a lane | `.github/workflows/deploy-request.yml`, calling `deploy-request-reusable.yml` | on pushes to `main` (reading the merged PR's `deploy:asap` label) and `/deploy` comments |
 | Deployer | `auto-deploy.nix` + `auto-deploy.sh`, `nas.autoDeploy`; token: `auto-deploy-github.nix` | on, `action = "switch"` |
+| App bumps | `.github/workflows/app-bump.yml` + `.github/scripts/app-bump.sh`, the GitHub App "ZX Auto Bump" | every 10 min while the repository variable `APP_BUMP` is `on` (unset it to pause bumps); needs the App |
 | VM test | `tests/auto-deploy.nix` (`checks.x86_64-linux.auto-deploy`) | lanes, holds, statuses and real switches against stand-ins for GitHub and FlakeHub |
 
 The request workflow is written to move to a shared repository as a reusable workflow; every repo
@@ -137,6 +160,13 @@ with a deploy target then calls it with its targets.
    (nothing else), installed on this repository. A timer on the NAS mints installation tokens from
    its key (1 h each) into a file; `nas.autoDeploy.github.tokenFile` names that file, which the
    deployer reads on every run. No person's token.
+5. **App bumps:** a second GitHub App, "ZX Auto Bump", with Contents: write, Pull requests: write and
+   Checks: read, installed on this repository and archive-browser. Its client ID goes into the
+   repository variable `BUMP_APP_CLIENT_ID`, its key into the secret `BUMP_APP_KEY` of the environment
+   `app-bump` (deployment branches: `main` only), and the App becomes a bypass actor of the main
+   ruleset, mode "pull requests". A dry run by hand first, then the repository variable
+   `APP_BUMP=on` starts the schedule. Not the deployer's App: that one's key sits on the NAS and may only
+   post deployment statuses.
 
 ### First switch to Determinate Nix
 
@@ -191,6 +221,15 @@ A deployment request changes only the timing. A forged request can make a releas
 passes a hard lock or a refused release. The deployer counts only requests created by
 `github-actions[bot]` (`nas.autoDeploy.github.creators`), and the workflow counts lanes only from
 repository admins.
+
+The app-bump App can merge into `main` without a review: it is a bypass actor of the ruleset, for pull
+requests only. So whoever holds its key can deploy any change. The key is a secret of the environment
+`app-bump`, which only `main` may use, so only workflow code that already passed review on `main` sees
+it. The workflow merges only its own bump of an app input, and only when every new commit on the app's
+main came from a PR an admin of the app merged (otherwise the bump waits for a review). That moves the
+app's trust into this repository: merging to archive-browser's `main` now deploys to the NAS, module
+and units included, so that repository must stay as locked down as this one (PR, approval, no other
+accounts with access, Actions may not approve).
 
 ## Rollout
 
