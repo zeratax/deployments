@@ -16,9 +16,10 @@
 #   folder and its notes, as its file says; and for every VM the friction log ~/atlas/AGENTS/friction
 #   (rw), the NAS's /nix/store (ro, with a writable overlay on a disk image, so `nix run` works),
 #   /run/<name> (ro: the GitHub token), the sshd host key (ro, root's).
-# - Network: a routed tap, 10.77.<net>.0/30, NAT out of lan0. The VM reaches the internet and the LAN
-#   hosts and ports its file names, nothing else: not the NAS, the LAN, Docker, the tailnet, other
-#   VMs, no IPv6. Enforced in mangle PREROUTING, before Docker's DNAT and FORWARD's ACCEPT policy.
+# - Network: a routed tap, 10.77.<net>.0/30, NAT out of lan0. The VM reaches the internet and the hosts
+#   and ports its file names (one may be the NAS), nothing else: not the rest of the NAS, the LAN, Docker,
+#   the tailnet, other VMs, no IPv6. Enforced in mangle PREROUTING, before Docker's DNAT and FORWARD's
+#   ACCEPT policy.
 # - GitHub: the Pi Roam Bot App, with a token of its own limited to the folder's repositories
 #   (contents, pull requests), minted on the NAS every 45 min; the App's key never enters the VM.
 { inputs, ... }:
@@ -26,6 +27,7 @@
   imports = [
     inputs.microvm.nixosModules.host
     ./roam/archive-browser.nix
+    ./roam/archive-browser-api.nix
     ./roam/homeassistant.nix
   ];
 
