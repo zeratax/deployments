@@ -47,9 +47,10 @@
   # Production certs (staging issued 7/8 on 12-05); HSTS one day while the new edge settles (Jona, 12-05).
   nas.caddy.acme.staging = false;
   nas.caddy.hstsMaxAge = 86400;
-  # Pull deploys (AUTO-DEPLOY.md): on, but only reporting what a switch would do; `action = "switch"`
-  # comes after watching a few releases.
+  # Pull deploys (AUTO-DEPLOY.md): every merge to main goes live by its lane (window, asap, now).
+  # `action = "dry-activate"` makes the deployer only report what it would do.
   nas.autoDeploy.enable = true;
+  nas.autoDeploy.action = "switch";
 
   nixpkgs.overlays = [ (import ../../pkgs/overlay.nix) ];
   nixpkgs.config.allowUnfree = true;
