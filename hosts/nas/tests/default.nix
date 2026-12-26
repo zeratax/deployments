@@ -18,6 +18,9 @@
   fans = import ../fans-test.nix { inherit pkgs; };
   # Pushes end to end: non-blocking hand-off, retries, the fan daemon's alert from its sandbox.
   notify = import ./notify.nix { inherit pkgs inputs; };
+  # auto-deploy.nix: lanes, holds, statuses and real switches against stand-ins for GitHub and
+  # FlakeHub.
+  auto-deploy = import ./auto-deploy.nix { inherit pkgs inputs; };
   # archive-browser's NixOS module: backend, caddy UI + proxy + SPA fallback, nothing on 80/443,
   # timers, oneshots and the healthcheck restarting a SIGSTOPped backend.
   archive-browser = import ./archive-browser.nix { inherit pkgs inputs; };
