@@ -9,8 +9,9 @@ Merging a PR to `main` decides **what** goes live on the NAS. A **lane** decides
    Cache, and publishes a private FlakeHub release `zeratax/deployments/0.1.<commit count>` with
    `include-output-paths: true`, so FlakeHub knows the store path of each output. It publishes only
    after the build succeeded.
-3. The request workflow (`.github/workflows/deploy-request.yml`) creates a GitHub deployment for the
-   environment `nas`: ref = the merge commit, payload `{"lane": …, "prs": [<number>]}`.
+3. The request workflow (`.github/workflows/deploy-request.yml`), on the same push, creates a GitHub
+   deployment for the environment `nas`: ref = the pushed commit, payload `{"lane": …, "prs":
+   [<number>]}` (`[]` for an admin's direct push without a PR).
 4. On the NAS, `nas-auto-deploy.timer` (every 2 min) runs `nas-auto-deploy`. It applies the newest
    release once one of the requests it covers is due by its lane, and reports every step back to
    GitHub as a deployment status.
@@ -20,7 +21,7 @@ Merging a PR to `main` decides **what** goes live on the NAS. A **lane** decides
 | Lane | Waits for | How to ask |
 |---|---|---|
 | `window` | every in-use check below idle for 30 min, and no hard lock | the default for every merge |
-| `asap` | the in-use checks of what this release interrupts, and no hard lock | label `deploy:asap` on the PR (before or after merging), or comment `/deploy asap` on the merged PR |
+| `asap` | the in-use checks of what this release interrupts, and no hard lock | label `deploy:asap` on the PR when it is merged, or comment `/deploy asap` on the merged PR (a label added after the merge does nothing) |
 | `now` | only hard locks | comment `/deploy now` on the merged PR, when an `asap` deploy has waited too long |
 
 - Labels and comments count only when a repository admin made them (the workflow asks GitHub for the
@@ -108,7 +109,7 @@ with the next one.
 | Determinate Nix, FlakeHub Cache as a substituter | `default.nix` imports `inputs.determinate.nixosModules.default` | in the config; needs a login on the box |
 | CI build of `nixosConfigurations.nas`, pushed to FlakeHub Cache | `.github/workflows/nas.yml`, job `build` | runs on pushes to `main` |
 | Private FlakeHub release with resolved store paths | same workflow, job `publish` | every push to `main`, after `build` passed |
-| Deployment requests with a lane | `.github/workflows/deploy-request.yml`, calling `deploy-request-reusable.yml` | on merges, `deploy:asap` labels and `/deploy` comments |
+| Deployment requests with a lane | `.github/workflows/deploy-request.yml`, calling `deploy-request-reusable.yml` | on pushes to `main` (reading the merged PR's `deploy:asap` label) and `/deploy` comments |
 | Deployer | `auto-deploy.nix` + `auto-deploy.sh`, `nas.autoDeploy`; token: `auto-deploy-github.nix` | on, `action = "dry-activate"` |
 | VM test | `tests/auto-deploy.nix` (`checks.x86_64-linux.auto-deploy`) | lanes, holds, statuses and real switches against stand-ins for GitHub and FlakeHub |
 
@@ -180,9 +181,10 @@ Whoever can merge to `main`, change the workflows, publish to the FlakeHub org o
 actions `nas.yml` uses can make the NAS activate a system as root. `main` is already protected: the
 ruleset "default branch: PR + approval" requires a pull request with an approval and blocks force pushes
 and deletion (repository admins can bypass it). The actions are pinned to commits,
-the request workflow uses none, and there is no `pull_request` trigger: fork PRs get neither OIDC nor
-the deploy key, and the request workflow runs from the base branch (`pull_request_target`) without
-checking out PR code. Substitution checks the cache's signatures, so the closure is what CI built.
+the request workflow uses none, and there is no `pull_request` or `pull_request_target` trigger: fork
+PRs get neither OIDC nor the deploy key. The request workflow runs on pushes to `main` and on comments
+(the default branch's workflow file) and never checks out PR code. (`pull_request_target` would not
+even start: GitHub blocks it on public repositories by default.) Substitution checks the cache's signatures, so the closure is what CI built.
 
 A deployment request changes only the timing. A forged request can make a release that is already on
 `main` go live sooner: with `now` it skips the in-use checks and replaces a hand deploy, but it never

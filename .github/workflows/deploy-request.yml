@@ -1,21 +1,24 @@
 name: Deploy request
 
-# A merged PR becomes a GitHub deployment request per host it deploys to, with a lane that says when:
+# Every push to main (a merged PR, or an admin's direct push) becomes a GitHub deployment request per
+# host it deploys to, with a lane that says when:
 #   window   the default: when everything on the host has been quiet for a while (usually the night)
-#   asap     as soon as what this change interrupts is idle: the label `deploy:asap`, or a comment
-#            `/deploy asap` on the merged PR
+#   asap     as soon as what this change interrupts is idle: the label `deploy:asap` on the PR when
+#            it is merged, or a comment `/deploy asap` on the merged PR
 #   now      only hard locks wait: a comment `/deploy now` on the merged PR
 # Labels and comments count only when a repository admin made them; agents suggest a lane in the PR
 # description instead. Merging is the approval; the lane changes when a host applies the newest
 # release of main, never what it applies (hosts/nas/AUTO-DEPLOY.md).
 #
+# No `pull_request_target`: GitHub blocks it on public repositories by default, and nothing here needs
+# it. A push to main runs main's own workflow files, and `issue_comment` runs the default branch's.
+#
 # The logic is the reusable ./deploy-request-reusable.yml, written to move to a shared repository;
 # then this file calls `<owner>/<repo>/.github/workflows/<file>.yml@<commit>` instead.
 
 on:
-  # The workflow file and token of the base branch: no PR code runs, and none is checked out.
-  pull_request_target:
-    types: [closed, labeled]
+  push:
+    branches: [main]
   issue_comment:
     types: [created]
 
@@ -25,12 +28,12 @@ jobs:
   request:
     # Cheap filter; the reusable workflow checks everything again.
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.pull_request.merged &&
-       (github.event.action == 'closed' || github.event.label.name == 'deploy:asap')) ||
+      (github.event_name == 'push' && !github.event.deleted) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
        startsWith(github.event.comment.body, '/deploy '))
     uses: ./.github/workflows/deploy-request-reusable.yml
     permissions:
+      contents: read
       deployments: write
       issues: read
       pull-requests: read
