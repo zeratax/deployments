@@ -29,6 +29,7 @@
     ./roam/archive-browser.nix
     ./roam/archive-browser-api.nix
     ./roam/homeassistant.nix
+    ./roam/security-watch.nix
   ];
 
   microvm.host.installCommand = false; # it would bring a second Nix; the units are enough
