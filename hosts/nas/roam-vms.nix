@@ -29,6 +29,8 @@
     inputs.microvm.nixosModules.host
     ./roam/archive-browser.nix
     ./roam/archive-browser-api.nix
+    ./roam/arr-stack.nix
+    ./roam/arr-stack-api.nix
     ./roam/homeassistant.nix
     ./roam/security-watch.nix
   ];
