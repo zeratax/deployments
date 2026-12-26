@@ -1,8 +1,8 @@
 # The "Archive Browser" folder's VM: development of zeratax/archive-browser. Shares: the folder
 # ~/archive-browser (the repository, writable); from the vault projects/archive-browser (rw, its AGENTS
-# ro). It gets no archive: neither the media, nor the live database, nor the running service, nor any
-# other LAN host. The test suite runs on its own temporary data; the internet is for GitHub, Nix, PyPI
-# and npm.
+# ro). The live archive it reaches only through ./archive-browser-api.nix: item data, tags and notes over
+# HTTP, no media and not the database file; no other LAN host. The test suite runs on its own temporary
+# data; the internet is for GitHub, Nix, PyPI and npm.
 import ./vm.nix {
   name = "roam-archive";
   net = 2;
@@ -11,6 +11,12 @@ import ./vm.nix {
   storeOverlaySize = 24576; # `nix develop` and the flake's checks
   cacheSize = 8192; # uv, npm
   githubRepos = [ "archive-browser" ];
+  lan = [
+    {
+      host = "10.77.2.1"; # the NAS's end of this VM's network
+      ports = [ 8236 ]; # ./archive-browser-api.nix
+    }
+  ];
 
   # Its private half is roam's ~/.ssh/roam-archive on the NAS: the SSH host in Roam signs in with "This
   # machine's SSH setup" and that identity file, so no key has to be copied onto the NAS by hand.
@@ -31,6 +37,10 @@ import ./vm.nix {
     "d /home/pi/.local 0755 pi pi -"
     "d /home/pi/.local/share 0755 pi pi -"
     "L+ /home/pi/.local/share/uv - - - - /home/pi/.cache/uv-data"
+    # Scripts Roam's Automation plugin runs to see whether there is work (gates). ~ is a tmpfs, so they
+    # live in the repository.
+    "d /home/pi/.agents 0755 pi pi -"
+    "L+ /home/pi/.agents/gates - - - - /home/pi/archive-browser/.agents/gates"
   ];
 
   shares =
