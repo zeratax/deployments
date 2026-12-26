@@ -18,8 +18,20 @@ import ./vm.nix {
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJQq72G1HaCMcQ8fvumOYTijNDJ2pMSs9Ysxr94hPm9f pi-roam to roam-archive"
   ];
 
-  # Python wheels with native code (numpy) and uv's own Python expect an ordinary Linux.
-  guest.programs.nix-ld.enable = true;
+  # Python wheels with native code (numpy) need libstdc++ where an ordinary Linux has it. nix-ld provides
+  # that, but only to programs not built by Nix, so uv has to use its own Python, not the Nix one on PATH.
+  # uv keeps it in ~/.local/share/uv; ~ is a tmpfs, so that is a link into the cache disk (a .venv in
+  # the folder points there).
+  guest = {
+    programs.nix-ld.enable = true;
+    environment.etc."uv/uv.toml".text = "python-preference = \"only-managed\"\n";
+  };
+  guestTmpfiles = [
+    "d /home/pi/.cache/uv-data 0755 pi pi -"
+    "d /home/pi/.local 0755 pi pi -"
+    "d /home/pi/.local/share 0755 pi pi -"
+    "L+ /home/pi/.local/share/uv - - - - /home/pi/.cache/uv-data"
+  ];
 
   shares =
     { roamHome, vault }:
