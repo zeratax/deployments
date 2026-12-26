@@ -181,6 +181,7 @@ in
         "btrfs-scrub.timer"
         "btrbk-pool1.timer"
         "btrbk-pool2.timer"
+        "btrbk-home.timer"
       ];
     };
 

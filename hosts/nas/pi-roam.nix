@@ -6,9 +6,8 @@
 # so its people (Ingo too) and their sign-ins carried over; the container is stopped, its data kept.
 #   owner link: `sudo -u roam -H /etc/profiles/per-user/roam/bin/pi-roam login --link` on the NAS
 # - /home/pi inside the service is roam's home (BindPaths): what came from the container keeps its
-#   paths (sessions' folders, the house plugins' `dir:` sources, mcp.json's ha-mcp, ~/house-notes).
-# - House notes / journal: pi-roam-sync.nix (root) writes ~/house-notes (root's, read-only for agents)
-#   and copies ~/house-journal into the vault.
+#   paths (sessions' folders, the house plugins' `dir:` sources, mcp.json's ha-mcp).
+# - ~/atlas: the Obsidian vault, read-write (pi-roam-vault.nix); folder VMs get parts of it.
 #
 # - User `roam` (1120), not jonaa, not root, not in `docker` (that would be root), no sudo
 #   (NoNewPrivileges). Home /var/lib/pi-roam on the NVMe system disk; ProtectHome hides /home.
@@ -229,9 +228,6 @@ in
     "L+ ${home}/.config/git/config - - - - ${gitConfig}"
     "d ${home}/.config/jj 0700 roam roam -"
     "L+ ${home}/.config/jj/config.toml - - - - ${jjConfig}"
-    # pi-roam-sync.nix: root writes the notes (agents only read), roam writes the journal.
-    "d ${home}/house-notes 0755 root root -"
-    "d ${home}/house-journal 0700 roam roam -"
   ];
 
   # The read-only clone of the HA config, kept current as the container's entrypoint did (now over

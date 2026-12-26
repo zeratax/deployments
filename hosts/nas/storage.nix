@@ -419,6 +419,7 @@ in
       // {
         btrbk-pool1 = btrbkOn "/volume1";
         btrbk-pool2 = btrbkOn "/volume2";
+        btrbk-home = btrbkOn "/volume2";
 
         # UGOS's unit name (home-briefing watches it). Both scrubs in the foreground (-B),
         # one after the other, so the unit's result is the scrubs' result.
@@ -611,7 +612,7 @@ in
       };
       # pool2 is mostly plain directories (/volume2/docker is not a subvolume), so snapshot
       # its top level. That does not descend into nested subvolumes, hence Unsorted and jonaa's home
-      # (the NVMe subvolume at /home/jonaa) on their own. The home keeps 30 days, like the pool1 homes.
+      # (the NVMe subvolume at /home/jonaa, instance `home` below) on their own.
       pool2.settings = {
         snapshot_preserve_min = "latest";
         snapshot_preserve = "14d";
@@ -619,10 +620,18 @@ in
         subvolume = {
           "/volume2".snapshot_name = "pool2";
           "/volume2/Unsorted".snapshot_name = "Unsorted";
-          "/volume2/@home/jonaa" = {
-            snapshot_name = "home-jonaa";
-            snapshot_preserve = "30d";
-          };
+        };
+      };
+      # jonaa's home hourly, because the atlas vault in it is written by Pi Roam's agents too
+      # (pi-roam-vault.nix) and syncs to every device: hourly ones kept 48 h, daily ones 30 days,
+      # like the pool1 homes. Same names and directory as before, so the daily snapshots carry on.
+      home = {
+        onCalendar = "hourly";
+        settings = {
+          snapshot_preserve_min = "latest";
+          snapshot_preserve = "48h 30d";
+          snapshot_dir = "/volume2/@btrbk";
+          subvolume."/volume2/@home/jonaa".snapshot_name = "home-jonaa";
         };
       };
     };

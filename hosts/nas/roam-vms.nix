@@ -13,8 +13,10 @@
 #   judges idleness itself: nothing of pi's but sshd and pi-env for 30 min ->
 #   poweroff. The proxy stops with it (BindsTo) and the socket waits for the next connection.
 # - Shares (virtiofs; uid 1120 is roam on the NAS and pi in the VM, so files keep their owner):
-#   the folder /home/pi/homeassistant (rw), ~/ha-config and ~/house-notes (ro), ~/house-journal
-#   (rw), all at the paths Roam's sessions already use; the NAS's /nix/store (ro, with a writable
+#   the folder /home/pi/homeassistant (rw) and ~/ha-config (ro), at the paths Roam's sessions
+#   already use; from the vault, at its paths under ~/atlas, hosts/homeassistant (rw, its AGENTS
+#   ro), projects/house-plan (ro) and the friction log AGENTS/friction (rw, every VM); the NAS's
+#   /nix/store (ro, with a writable
 #   overlay on a disk image, so `nix run` works); /run/roam-ha (ro: the GitHub token, influx.env);
 #   the sshd host key and authorized_keys (ro, root's).
 # - Network: a routed tap, 10.77.1.0/30, NAT out of lan0. The VM reaches the internet and on the
@@ -33,6 +35,24 @@
 let
   name = "roam-ha";
   roamHome = "/var/lib/pi-roam"; # pi-roam.nix
+  vault = "${roamHome}/atlas"; # pi-roam-vault.nix: the idmapped mount of jonaa's vault
+  # Every folder VM: the vault-wide friction log, read-write (Jona, 2026-12-26: every session can
+  # always write down what got in its way), at the path main sessions use; its template read-only.
+  frictionShares = [
+    {
+      tag = "atlas-friction";
+      source = "${vault}/AGENTS/friction";
+      mountPoint = "/home/pi/atlas/AGENTS/friction";
+      proto = "virtiofs";
+    }
+    {
+      tag = "atlas-friction-templates";
+      source = "${vault}/AGENTS/friction/templates";
+      mountPoint = "/home/pi/atlas/AGENTS/friction/templates";
+      proto = "virtiofs";
+      readOnly = true;
+    }
+  ];
   stateDir = "${config.microvm.stateDir}/${name}"; # /var/lib/microvms/roam-ha: host key, disk image
   runDir = "/run/${name}"; # root:roam 0750: token, influx.env
   tap = "vm-${name}";
@@ -153,20 +173,32 @@ in
               proto = "virtiofs";
               readOnly = true;
             }
+            # The vault (pi-roam-vault.nix: roam's view, so pi writes as jonaa), at the paths main
+            # sessions see under ~/atlas. The folder's own notes read-write, all of them (Jona,
+            # 2026-12-26: it needs to know about the people too); its AGENTS read-only, mounted over
+            # them, because agents follow those instead of checking them; the house plan read-only.
             {
-              tag = "house-notes";
-              source = "${roamHome}/house-notes";
-              mountPoint = "/home/pi/house-notes";
+              tag = "atlas-ha";
+              source = "${vault}/hosts/homeassistant";
+              mountPoint = "/home/pi/atlas/hosts/homeassistant";
+              proto = "virtiofs";
+            }
+            {
+              tag = "atlas-ha-agents";
+              source = "${vault}/hosts/homeassistant/AGENTS";
+              mountPoint = "/home/pi/atlas/hosts/homeassistant/AGENTS";
               proto = "virtiofs";
               readOnly = true;
             }
             {
-              tag = "house-journal";
-              source = "${roamHome}/house-journal";
-              mountPoint = "/home/pi/house-journal";
+              tag = "atlas-house-plan";
+              source = "${vault}/projects/house-plan";
+              mountPoint = "/home/pi/atlas/projects/house-plan";
               proto = "virtiofs";
+              readOnly = true;
             }
-          ];
+          ]
+          ++ frictionShares;
           # `nix run nixpkgs#…` (the folder's AGENTS.md uses it for jj): fetched paths land here.
           volumes = [
             {
@@ -407,6 +439,9 @@ in
       ExecStart = prepare;
     };
   };
+
+  # Never share the empty directory under the vault's mount point.
+  systemd.services."microvm-virtiofsd@${name}".unitConfig.RequiresMountsFor = [ vault ];
 
   systemd.services."microvm@${name}" = {
     wants = [ "${name}-github-token.service" ];
