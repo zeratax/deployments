@@ -31,26 +31,29 @@ build) it takes the newest commit of the app's `main` and bumps to it if:
 4. the NAS builds with it (the closure goes to FlakeHub Cache, so the publish on `main` only
    downloads it).
 
-Then it pushes `bump/<input>`, opens or updates that PR, labels it `deploy:asap` and merges it. Every
-app bump goes `asap`: merging the app PR is the approval, and waiting for the night would only delay
-it. If check 2 fails, the PR stays open for a review instead. Its text names the upstream PRs by number
-only: this repository is public, archive-browser is private.
+Then it pushes `bump/<input>`, opens or updates that PR and merges it. The bump takes the lane of the
+upstream PRs, by the same label rules as here (below): `asap` by default, `window` if one of them is
+labelled `deploy:window`, `now` if an admin of the app labelled one `deploy:now`. It carries that label,
+which deploy-request trusts from this App. If check 2 fails, the PR stays open for a review instead. Its
+text names the upstream PRs by number only: this repository is public, archive-browser is private.
 
 ## Lanes
 
 | Lane | Waits for | How to ask |
 |---|---|---|
-| `window` | every in-use check below idle for 30 min, and no hard lock | the default for every merge |
-| `asap` | the in-use checks of what this release interrupts, and no hard lock | label `deploy:asap` on the PR when it is merged, or comment `/deploy asap` on the merged PR (a label added after the merge does nothing) |
-| `now` | only hard locks | comment `/deploy now` on the merged PR, when an `asap` deploy has waited too long |
+| `asap` | the in-use checks of what this release interrupts, and no hard lock | the default for every merge |
+| `window` | every in-use check below idle for 30 min, and no hard lock | label `deploy:window` on the PR when it is merged (anyone, agents included), or comment `/deploy window` on the merged PR. For big changes: many restarts, Roam itself, migrations |
+| `now` | only hard locks | label `deploy:now` on the PR when it is merged, or comment `/deploy now` on the merged PR |
 
-- Labels and comments count only when a repository admin made them (the workflow asks GitHub for the
-  actor's permission; for a label it checks whoever added it last). One exception: the app-bump App
-  labels its own bumps `deploy:asap` (see App bumps), and that label counts too. Agents don't pick a
-  lane: they write "Suggest ASAP: <why>" in the PR description, and the owner decides where they
-  decide the merge.
-- A release usually carries several merged PRs. It takes the most urgent lane among the pending
-  requests it covers.
+- `deploy:now`, `deploy:asap` and the comments count only when a repository admin made them (the
+  workflow asks GitHub for the actor's permission; for a label it checks whoever added it last), or the
+  app-bump App labelled its own bump (see App bumps). `deploy:window` counts from anyone: it only
+  delays. `deploy:asap` overrides a `deploy:window` on the same PR. Agents add `deploy:window`
+  themselves where it fits and write "Suggest now: <why>" in the PR description for the rest. A label
+  added after the merge does nothing: comment instead.
+- A release usually carries several merged PRs. It takes **now over window over asap** from the
+  pending requests it covers: a big change merged for the window holds every release that contains it
+  until then, so a later small merge doesn't drag it live; `/deploy now` overrides that.
 - **The lane changes when, never what.** Every lane applies only the CI-built release of `main`, and
   every check below except the waits applies to all of them.
 
@@ -131,7 +134,7 @@ with the next one.
 | Determinate Nix, FlakeHub Cache as a substituter | `default.nix` imports `inputs.determinate.nixosModules.default` | in the config; needs a login on the box |
 | CI build of `nixosConfigurations.nas`, pushed to FlakeHub Cache | `.github/workflows/nas.yml`, job `build` | runs on pushes to `main` |
 | Private FlakeHub release with resolved store paths | same workflow, job `publish` | every push to `main`, after `build` passed |
-| Deployment requests with a lane | `.github/workflows/deploy-request.yml`, calling `deploy-request-reusable.yml` | on pushes to `main` (reading the merged PR's `deploy:asap` label) and `/deploy` comments |
+| Deployment requests with a lane | `.github/workflows/deploy-request.yml`, calling `deploy-request-reusable.yml` | on pushes to `main` (reading the merged PR's lane label: `deploy:window`, `deploy:now`, `deploy:asap`; default `asap`) and `/deploy` comments |
 | Deployer | `auto-deploy.nix` + `auto-deploy.sh`, `nas.autoDeploy`; token: `auto-deploy-github.nix` | on, `action = "switch"` |
 | App bumps | `.github/workflows/app-bump.yml` + `.github/scripts/app-bump.sh`, the GitHub App "ZX Auto Bump" | every 10 min while the repository variable `APP_BUMP` is `on` (unset it to pause bumps); needs the App |
 | VM test | `tests/auto-deploy.nix` (`checks.x86_64-linux.auto-deploy`) | lanes, holds, statuses and real switches against stand-ins for GitHub and FlakeHub |
@@ -219,8 +222,9 @@ even start: GitHub blocks it on public repositories by default.) Substitution ch
 A deployment request changes only the timing. A forged request can make a release that is already on
 `main` go live sooner: with `now` it skips the in-use checks and replaces a hand deploy, but it never
 passes a hard lock or a refused release. The deployer counts only requests created by
-`github-actions[bot]` (`nas.autoDeploy.github.creators`), and the workflow counts lanes only from
-repository admins.
+`github-actions[bot]` (`nas.autoDeploy.github.creators`), and the workflow counts `now` and `asap`
+only from repository admins and the app-bump App. `window` counts from anyone who can label a PR:
+the worst it does is make a release wait for a quiet NAS.
 
 The app-bump App can merge into `main` without a review: it is a bypass actor of the ruleset, for pull
 requests only. So whoever holds its key can deploy any change. The key is a secret of the environment

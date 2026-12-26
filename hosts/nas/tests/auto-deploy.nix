@@ -3,6 +3,7 @@
 #     a commit that is not on main, requests by an untrusted creator ignored
 #   - window waits for every in-use check and then its quiet minutes; asap waits only for what the
 #     release interrupts (dry-activate's lists); now waits for neither, but for hard locks
+#   - a release takes now over window over asap from its requests: a window request holds an asap one
 #   - a hand deploy holds every lane until a release is that system or a later `now` request
 #   - a release that changes a stateful package is refused; dry-activate mode switches nothing
 #   - real switches between NixOS systems, with the health check and pushes

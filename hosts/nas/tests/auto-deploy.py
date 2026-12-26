@@ -229,20 +229,24 @@ with subtest("a hand deploy holds every lane until a release is that system"):
 with subtest("window: waits for every in-use check, then for its quiet minutes, then switches"):
     publish(4, D, rel["sw-roam"])
     request(6, D, "window", [16])
+    request(12, D, "asap", [18])  # window outranks asap: the big change holds the release it is in
     machine.succeed("systemctl start archive-enrich.service")
     machine.execute("ssh -tt -o StrictHostKeyChecking=no root@localhost 'sleep 600' >/dev/null 2>&1 &")
     machine.wait_until_fails(checks["logins"])
     run()
     expect(6, "queued", "waiting for: archive-browser's nightly jobs, an interactive SSH login")
+    expect(12, "queued", "waiting for: archive-browser's nightly jobs, an interactive SSH login")
     machine.succeed("systemctl stop archive-enrich.service")
     machine.succeed("pkill -f 'sleep 600'")
     machine.wait_until_succeeds(checks["logins"])
     run()
     expect(6, "queued", "waiting for: the window (everything idle for 30 min)")
+    expect(12, "queued", "waiting for: the window (everything idle for 30 min)")
     roam_before = invocation("pi-roam.service")
     machine.succeed(f"echo $(( $(date +%s) - 31 * 60 )) > {STATE}/busy-at")
     run()
     expect(6, "success", "switched to 0.1.4 (window)")
+    expect(12, "success", "switched to 0.1.4 (window)")
     assert [s["state"] for s in statuses(6)][-2:] == ["in_progress", "success"], statuses(6)
     assert current() == rel["sw-roam"]
     assert invocation("pi-roam.service") != roam_before

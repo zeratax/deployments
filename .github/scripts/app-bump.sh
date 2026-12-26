@@ -4,7 +4,7 @@
 #
 #   plan     anything new on the app's main? Its CI green? Who merged each new commit?
 #   lock     nix flake update <input>, and check that only that input's part of flake.lock changed
-#   publish  push bump/<input>, open or update its PR (label deploy:asap), and merge it if allowed
+#   publish  push bump/<input>, open or update its PR (with the upstream lane's label), merge if allowed
 #
 # Env: INPUT (the flake input), APP_REPO (owner/name), REPO (this repository), APP_TOKEN (reads
 # APP_REPO), GH_TOKEN (this repository; publish writes with it), BOT_LOGIN (publish), STATE (a
@@ -15,7 +15,9 @@
 set -euo pipefail
 cmd=${1:?usage: app-bump.sh plan|lock|publish}
 : "${INPUT:?}" "${APP_REPO:?}" "${REPO:?}" "${APP_TOKEN:?}" "${STATE:?}"
-export ASAP_LABEL=${ASAP_LABEL:-deploy:asap}
+ASAP_LABEL=${ASAP_LABEL:-deploy:asap}
+NOW_LABEL=${NOW_LABEL:-deploy:now}
+WINDOW_LABEL=${WINDOW_LABEL:-deploy:window}
 base=main
 branch=bump/$INPUT
 mkdir -p "$STATE"
@@ -30,9 +32,37 @@ is_app_admin() {
   permission=$(app_api "repos/$APP_REPO/collaborators/$1/permission" --jq .permission 2> /dev/null || true)
   [ "$permission" = admin ]
 }
+lane_rank() {
+  case $1 in
+    now) echo 3 ;;
+    window) echo 2 ;;
+    *) echo 1 ;;
+  esac
+}
+# upstream_lane NUMBER LABELS: the lane an app PR's labels ask for, by deploy-request's rules: now and
+# asap count when an admin of the app added them last, window from anyone (it only delays).
+upstream_lane() {
+  local events by l
+  has() { jq -e --arg l "$1" 'index($l) != null' <<< "$2" > /dev/null; }
+  if ! has "$NOW_LABEL" "$2" && ! has "$ASAP_LABEL" "$2" && ! has "$WINDOW_LABEL" "$2"; then
+    echo asap
+    return
+  fi
+  events=$(app_api --paginate "repos/$APP_REPO/issues/$1/events" \
+    --jq '.[] | select(.event == "labeled") | [.label.name, .actor.login] | @tsv')
+  for l in "$NOW_LABEL" "$ASAP_LABEL"; do
+    has "$l" "$2" || continue
+    by=$(awk -F '\t' -v l="$l" '$1 == l { a = $2 } END { print a }' <<< "$events")
+    if [ -n "$by" ] && is_app_admin "$by"; then
+      [ "$l" = "$NOW_LABEL" ] && echo now || echo asap
+      return
+    fi
+  done
+  if has "$WINDOW_LABEL" "$2"; then echo window; else echo asap; fi
+}
 
 plan() {
-  local locked ref head pr n pr_rev pr_parent runs bad cmp chain c by auto=true
+  local locked ref head pr n pr_rev pr_parent runs bad cmp chain c by l lane=asap auto=true
   local -a prs=() why=()
   locked=$(lock_rev flake.lock)
   ref=$(jq -r --arg i "$INPUT" '.nodes[.nodes[.root].inputs[$i]].locked.ref // empty' flake.lock)
@@ -115,14 +145,20 @@ plan() {
       auto=false
       why+=("PR #$n was merged by ${by:-nobody known}, who is no admin of $APP_REPO")
     fi
+    # The bump carries the upstream lanes: now over window over asap, as the deployer ranks them.
+    l=$(upstream_lane "$n" "$(jq -c '[.labels[].name]' <<< "$pr")")
+    if [ "$(lane_rank "$l")" -gt "$(lane_rank "$lane")" ]; then
+      lane=$l
+    fi
   done
 
   echo "$locked" > "$STATE/locked"
   echo "$head" > "$STATE/head"
   echo "$auto" > "$STATE/auto"
+  echo "$lane" > "$STATE/lane"
   printf '%s\n' "${prs[@]}" | sed '/^$/d' > "$STATE/prs"
   printf '%s\n' "${why[@]}" | sed '/^$/d' > "$STATE/why"
-  note "$INPUT ${locked:0:7} -> ${head:0:7}: PRs ${prs[*]:-none}, $([ "$auto" = true ] && echo 'merges itself' || echo 'needs a review')"
+  note "$INPUT ${locked:0:7} -> ${head:0:7}: PRs ${prs[*]:-none}, lane $lane, $([ "$auto" = true ] && echo 'merges itself' || echo 'needs a review')"
   for c in "${why[@]}"; do note "- $c"; done
   output todo true
 }
@@ -161,11 +197,12 @@ lock() {
 }
 
 publish() {
-  local locked head auto main_sha title refs commit pr try bot_id
+  local locked head auto lane main_sha title refs commit pr try bot_id l want
   local -a prs why
   locked=$(< "$STATE/locked")
   head=$(< "$STATE/head")
   auto=$(< "$STATE/auto")
+  lane=$(< "$STATE/lane")
   mapfile -t prs < "$STATE/prs"
   mapfile -t why < "$STATE/why"
   main_sha=$(git rev-parse HEAD)
@@ -183,7 +220,11 @@ publish() {
       printf -- '- **Upstream:** %s.\n' "${why[@]:0:10}"
       [ "${#why[@]}" -le 10 ] || echo "- **Upstream:** and $((${#why[@]} - 10)) more like these (see the run)."
     fi
-    echo "- **Lane:** \`asap\`, like every app bump: it goes live once what it interrupts is idle."
+    case $lane in
+      now) echo "- **Lane:** \`now\`: an admin labelled an upstream PR \`$NOW_LABEL\`." ;;
+      window) echo "- **Lane:** \`window\`: an upstream PR is labelled \`$WINDOW_LABEL\` (a big change), so this waits for a quiet NAS." ;;
+      *) echo "- **Lane:** \`asap\`, the default: it goes live once what it interrupts is idle." ;;
+    esac
     echo
     if [ "$auto" = true ]; then
       echo "Merges itself (\`.github/workflows/app-bump.yml\`)."
@@ -213,9 +254,14 @@ publish() {
   else
     api -X PATCH "repos/$REPO/pulls/$pr" -f title="$title" -F body=@"$STATE/body" > /dev/null
   fi
-  # Every bump goes asap. The label before the merge: deploy-request reads it from the merged PR, and
-  # trusts this App's label as it trusts an admin's.
-  api "repos/$REPO/issues/$pr/labels" -f "labels[]=$ASAP_LABEL" > /dev/null
+  # The lane label before the merge (asap, the default, needs none): deploy-request reads it from the
+  # merged PR and trusts this App's labels as it trusts an admin's. Labels of another lane go.
+  case $lane in now) want=$NOW_LABEL ;; window) want=$WINDOW_LABEL ;; *) want= ;; esac
+  for l in "$NOW_LABEL" "$ASAP_LABEL" "$WINDOW_LABEL"; do
+    [ "$l" = "$want" ] && continue
+    api -X DELETE "repos/$REPO/issues/$pr/labels/$(jq -rn --arg l "$l" '$l | @uri')" > /dev/null 2>&1 || true
+  done
+  [ -z "$want" ] || api "repos/$REPO/issues/$pr/labels" -f "labels[]=$want" > /dev/null
   if [ "$auto" != true ]; then
     note "#$pr waits for a review"
     return

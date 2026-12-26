@@ -5,7 +5,8 @@
 #   1. GitHub: the deployment requests for the environment (a conditional request: an unchanged list
 #      costs nothing against the rate limit). A request is pending until it has a final status.
 #   2. FlakeHub: the newest release of main. Requests whose commit it contains are covered by it;
-#      the most urgent lane among them decides.
+#      their lane decides, now over window over asap: a change merged for the window holds the
+#      release it is in, unless someone asked for now.
 #   3. Holds: a hard lock (any lane), a running system that is no release (a hand deploy), what the
 #      release interrupts still in use (asap), or anything in use in the last quiet minutes (window).
 #   4. dry-activate reports what it would do; switch switches, checks and rolls back.
@@ -31,8 +32,9 @@ notify_once() {
 lane_rank() {
   case $1 in
     now) echo 3 ;;
-    asap) echo 2 ;;
-    *) echo 1 ;;
+    window) echo 2 ;;
+    asap) echo 1 ;;
+    *) echo 0 ;;
   esac
 }
 
@@ -364,8 +366,8 @@ for entry in "${pending[@]}"; do
 done
 [ ${#covered[@]} -gt 0 ] || exit 0
 
-# The most urgent lane among the covered requests, and their PRs.
-lane=window
+# The lane of the covered requests (now over window over asap), and their PRs.
+lane=
 now_since_activation=false
 activated=$(stat -c %Y /run/current-system)
 pr_numbers=""
