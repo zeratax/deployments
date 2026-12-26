@@ -1,13 +1,21 @@
 # Pi Roam as a native service, replacing the container /volume2/docker/pi-roam (design: vault
 # "hosts/nas/Pi Roam on NixOS"). Package: pkgs/pi-roam (npm, unpatched).
 #
-# Serves roam.abdinghoff.org (Caddy -> 127.0.0.1:8801) since the cutover of 2026-12-26: the
-# container's whole Pi (store, vault key, sessions, ~/work, ha-config) was copied into /var/lib/pi-roam,
-# so its people (Ingo too) and their sign-ins carried over; the container is stopped, its data kept.
+# Serves roam.abdinghoff.org (Caddy -> 127.0.0.1:8801) since the cutover of 2026-12-26, which took
+# over the container's Pi (store, vault key, sessions), so its people (Ingo too) and their sign-ins
+# carried over; the container is stopped, its data kept.
 #   owner link: `sudo -u roam -H /etc/profiles/per-user/roam/bin/pi-roam login --link` on the NAS
-# - /home/pi inside the service is roam's home (BindPaths): what came from the container keeps its
-#   paths (sessions' folders, the house plugins' `dir:` sources, mcp.json's ha-mcp).
-# - ~/atlas: the Obsidian vault, read-write (pi-roam-vault.nix); folder VMs get parts of it.
+#
+# roam's home /var/lib/pi-roam is /home/pi inside the service (BindPaths), and holds only:
+#   atlas/            the Obsidian vault, read-write (pi-roam-vault.nix); folder VMs get parts of it
+#   homeassistant/    the Home Assistant project's folder: what runs on the box (pi-roam-ha-live);
+#                     changes in changes/<slug>, one jj workspace per pull request
+#   plugins/<name>/   our own plugins, one repository each, installed as folder sources
+#   .config/pi/       the agents' AGENTS.md and mcp.json (Roam's); .config/house/influx.env (HA folder)
+#   .local/share/pi/  Roam's data: store, sign-ins, and the scratch folder Roam makes per session
+#   caches            .cache, .npm and the like
+# Sessions work in their scratch folder or a project's folder, never elsewhere in ~ (AGENTS.md says
+# so). Anything else found here is a leftover: list it, don't keep it (vault AGENTS/CONTEXT.md).
 #
 # - User `roam` (1120), not jonaa, not root, not in `docker` (that would be root), no sudo
 #   (NoNewPrivileges). Home /var/lib/pi-roam on the NVMe system disk; ProtectHome hides /home.
@@ -222,9 +230,12 @@ in
     };
   };
 
-  # roam's git and jj identity and credentials (links to the store: agents can't edit them in place).
+  # The home's layout (see the top), and roam's git and jj identity and credentials (links to the
+  # store: agents can't edit them in place).
   systemd.tmpfiles.rules = [
+    "d ${home}/plugins 0700 roam roam -"
     "d ${home}/.config 0700 roam roam -"
+    "d ${home}/.config/house 0700 roam roam -"
     "d ${home}/.config/git 0700 roam roam -"
     "L+ ${home}/.config/git/config - - - - ${gitConfig}"
     "d ${home}/.config/jj 0700 roam roam -"
