@@ -9,6 +9,7 @@
   cacheSize ? 4096, # MB, sparse: ~/.cache
   githubRepos, # zeratax/<repo>: contents and pull requests, write
   lan ? [ ], # [ { host = "192.168.…"; ports = [ … ]; } ], TCP; the rest of the LAN is closed
+  authorizedKeys ? [ ], # public keys that sign in as pi, besides stateDir/ssh/authorized_keys on the NAS
   shares, # the folder and its notes, from `{ roamHome, vault }`
   prepareDescription ? "Host key and Pi's key file for VM ${name}",
   prepareExtra ? "", # shell, run on the NAS as root before each start
@@ -188,6 +189,7 @@ in
           group = "pi";
           home = "/home/pi";
           shell = pkgs.bashInteractive;
+          openssh.authorizedKeys.keys = authorizedKeys;
         };
         security.sudo.enable = false;
         # No root login and no password anywhere: pi signs in only with Pi's key, from the shared
@@ -203,7 +205,10 @@ in
             }
           ];
           authorizedKeysInHomedir = false;
-          authorizedKeysFiles = lib.mkForce [ "/etc/ssh/roam/authorized_keys" ];
+          authorizedKeysFiles = lib.mkForce (
+            [ "/etc/ssh/roam/authorized_keys" ]
+            ++ lib.optional (authorizedKeys != [ ]) "/etc/ssh/authorized_keys.d/%u"
+          );
           settings = {
             PasswordAuthentication = false;
             KbdInteractiveAuthentication = false;

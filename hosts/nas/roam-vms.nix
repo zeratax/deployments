@@ -3,8 +3,8 @@
 # NixOS"). One file per folder in roam/: what it may see and reach; roam/vm.nix makes the VM from it.
 #
 # How Roam uses one: an SSH host in the folder's Settings (Host 127.0.0.1, Port 2200+<net>, User pi,
-# "Pi's key"; the public key it shows goes into /var/lib/microvms/<name>/ssh/authorized_keys). At first
-# use the server copies pi-env's daemon onto the VM; the agents' tools, terminals and Files then run
+# and either "This machine's SSH setup" with a key of roam's whose public half is in the folder's file, or
+# "Pi's key", whose public key goes into /var/lib/microvms/<name>/ssh/authorized_keys). At first use the server copies pi-env's daemon onto the VM; the agents' tools, terminals and Files then run
 # there, while sessions, plugins and MCP server things stay in Roam.
 #
 # - Starts on first use: <name>-ssh.socket listens on 127.0.0.1; a connection starts microvm@<name>
@@ -24,6 +24,7 @@
 {
   imports = [
     inputs.microvm.nixosModules.host
+    ./roam/archive-browser.nix
     ./roam/homeassistant.nix
   ];
 
