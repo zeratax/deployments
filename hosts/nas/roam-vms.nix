@@ -43,6 +43,7 @@ let
   haBox = "192.168.178.181";
   haBoxPorts = "8086,9584"; # InfluxDB (the folder's history queries), HA-MCP (its MCP server)
   idleMinutes = 30;
+  dropCacheMinutes = 5; # idle minutes before the VM gives its page cache back
   uid = 1120; # roam's (pi-roam.nix)
 
   tokenRequest = builtins.toJSON {
@@ -303,16 +304,19 @@ in
             procps
             coreutils
             gnugrep
+            gawk
             systemd
           ];
           serviceConfig.Type = "oneshot";
           script = ''
             last=/run/roam-idle.busy-at
             seen=/run/roam-idle.seen
+            dropped=/run/roam-idle.dropped
             [ -e $last ] || touch $last
             busy=$(ps -u pi -o comm= | grep -v -x -E 'sshd|sshd-session|sshd-auth|pi-env|systemd|\(sd-pam\)' | sort | uniq -c | tr -s ' \n' ' ')
             if [ -n "''${busy// /}" ]; then
               touch $last
+              rm -f $dropped
               if [ "$busy" != "$(cat $seen 2>/dev/null)" ]; then
                 echo "busy: $busy"
                 printf '%s' "$busy" >$seen
@@ -321,6 +325,14 @@ in
             fi
             rm -f $seen
             idle=$(( ($(date +%s) - $(stat -c %Y $last)) / 60 ))
+            # The page cache (nixpkgs, the shares) is what keeps the VM's RAM on the NAS: free page
+            # reporting returns only free pages. Dropped once per idle spell.
+            if [ "$idle" -ge ${toString dropCacheMinutes} ] && [ ! -e $dropped ]; then
+              sync
+              echo 3 >/proc/sys/vm/drop_caches
+              touch $dropped
+              echo "idle $idle min: page cache dropped ($(free -m | awk '/Mem/ {print $3}') MB in use)"
+            fi
             if [ "$idle" -ge ${toString idleMinutes} ]; then
               echo "nothing of pi's has run for $idle min: powering off"
               systemctl poweroff
