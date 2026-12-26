@@ -1,0 +1,4 @@
+# Every change needs the owner's review: with the ruleset's "require review from code owners", only
+# this approval counts toward merging, so no other account, bot or workflow can approve a PR into
+# main. Merging to main deploys (hosts/nas/AUTO-DEPLOY.md).
+* @zeratax
