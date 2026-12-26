@@ -7,8 +7,9 @@ name: App bump
 #   2. every new commit on that main came from a PR that an admin of the app merged
 #   3. `nix flake update <input>` changes nothing in flake.lock but that input's own entries
 #   4. the NAS builds with it (into FlakeHub Cache, so main's NAS run only downloads it)
-# then it pushes bump/<input>, opens or updates that PR, labels it deploy:asap (every app bump goes
-# asap; deploy-request trusts this App's label) and merges it. If 2 fails, the PR waits for a review.
+# then it pushes bump/<input>, opens or updates that PR and merges it. If 2 fails, the PR waits for a
+# review. The lane is the upstream PRs': asap by default, deploy:window if one has it (anyone may set
+# that), deploy:now if an admin set it. The bump PR carries that label, which deploy-request trusts.
 #
 # The merge passes the review rule because this workflow's GitHub App (ZX Auto Bump) is a bypass actor
 # of the main ruleset, for pull requests only. Its key is a secret of the environment `app-bump`,

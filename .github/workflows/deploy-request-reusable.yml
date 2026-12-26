@@ -6,18 +6,21 @@ name: Deploy request (reusable)
 # deployer on each target polls its environment's deployments and posts statuses back (queued
 # "waiting for: ...", in_progress, success, failure), which GitHub shows with the deployment.
 #
-#   push of a merged PR, no marker      window
-#   push of a merged PR with the label  asap, if the last one to add `deploy:asap` is a repository admin
-#                                       or one of trusted_labelers (the app-bump App)
-#   push without a PR                   window, if the pusher is an admin (only admins bypass the
-#                                       PR rule); with target_label_prefix, every target
-#   comment `/deploy asap|now`          asap or now, if the commenter is an admin; merged PRs only
+#   push of a merged PR, by its labels   deploy:now      now, if set by an admin or a trusted labeler
+#                                        deploy:asap     asap, same rule (overrides deploy:window)
+#                                        deploy:window   window, from anyone: it only delays
+#                                        none of them    default_lane
+#   push without a PR                    default_lane, if the pusher is an admin (only admins bypass
+#                                        the PR rule); with target_label_prefix, every target
+#   comment `/deploy asap|now|window`    that lane, if the commenter is an admin; merged PRs only
 #
-# A label added after the merge does nothing (no event fires for it here): comment `/deploy asap`.
+# "Set by" is whoever added the label last. Trusted labelers are bots that label their own PRs (the
+# app-bump App). A label added after the merge does nothing (no event fires for it here): comment
+# `/deploy <lane>` instead; the deployer ranks now over window over asap.
 #
 # Safe on public repositories: it never checks out or runs PR code, reads the event only through jq,
 # and needs no secret. No third-party actions (the runner's gh and jq), so there is nothing to pin.
-# A wrong request can at most make a correct release go live sooner: the deployer applies only the
+# A wrong request can at most change when a correct release goes live: the deployer applies only the
 # CI-built release of main and checks it itself.
 
 on:
@@ -33,14 +36,26 @@ on:
           request.
         type: string
         default: ""
+      default_lane:
+        description: The lane of a merge without a lane label (window or asap).
+        type: string
+        default: window
       asap_label:
         description: The label that asks for the asap lane.
         type: string
         default: deploy:asap
+      now_label:
+        description: The label that asks for the now lane.
+        type: string
+        default: deploy:now
+      window_label:
+        description: The label that asks for the window lane (anyone may set it).
+        type: string
+        default: deploy:window
       trusted_labelers:
         description: >-
-          Accounts besides admins whose asap label counts (space-separated), e.g. the bot of a GitHub
-          App that merges its own PRs.
+          Accounts besides admins whose asap and now labels count (space-separated), e.g. the bot of
+          a GitHub App that merges its own PRs.
         type: string
         default: ""
 
@@ -62,7 +77,10 @@ jobs:
           REPO: ${{ github.repository }}
           TARGETS: ${{ inputs.targets }}
           LABEL_PREFIX: ${{ inputs.target_label_prefix }}
+          DEFAULT_LANE: ${{ inputs.default_lane }}
           ASAP_LABEL: ${{ inputs.asap_label }}
+          NOW_LABEL: ${{ inputs.now_label }}
+          WINDOW_LABEL: ${{ inputs.window_label }}
           TRUSTED_LABELERS: ${{ inputs.trusted_labelers }}
         run: |
           set -euo pipefail
@@ -73,6 +91,30 @@ jobs:
             permission=$(api "repos/$REPO/collaborators/$1/permission" --jq .permission 2> /dev/null || true)
             [ "$permission" = admin ]
           }
+          trusted() { [ -n "$1" ] && { is_admin "$1" || [[ " $TRUSTED_LABELERS " == *" $1 "* ]]; }; }
+          # pr_lane NUMBER LABELS: the lane a merged PR's labels ask for. now and asap count only when
+          # whoever added them last is trusted; window counts from anyone, since it only delays.
+          pr_lane() {
+            local events by
+            has() { jq -e --arg l "$1" 'index($l) != null' <<< "$2" > /dev/null; }
+            if ! has "$NOW_LABEL" "$2" && ! has "$ASAP_LABEL" "$2" && ! has "$WINDOW_LABEL" "$2"; then
+              echo "$DEFAULT_LANE"
+              return
+            fi
+            events=$(api --paginate "repos/$REPO/issues/$1/events" \
+              --jq '.[] | select(.event == "labeled") | [.label.name, .actor.login] | @tsv')
+            for l in "$NOW_LABEL" "$ASAP_LABEL"; do
+              has "$l" "$2" || continue
+              by=$(awk -F '\t' -v l="$l" '$1 == l { a = $2 } END { print a }' <<< "$events")
+              if trusted "$by"; then
+                [ "$l" = "$NOW_LABEL" ] && echo now || echo asap
+                return
+              fi
+              echo "$l was added by ${by:-nobody known}, no admin and not trusted: ignored" >&2
+            done
+            if has "$WINDOW_LABEL" "$2"; then echo window; else echo "$DEFAULT_LANE"; fi
+          }
+          case $DEFAULT_LANE in window | asap) ;; *) echo "bad default_lane '$DEFAULT_LANE'"; exit 1 ;; esac
 
           case $GITHUB_EVENT_NAME in
             push)
@@ -87,20 +129,11 @@ jobs:
                 [ -n "$pr" ] && break
                 [ "$try" = 3 ] || sleep 10
               done
-              lane=window
+              lane=$DEFAULT_LANE
               if [ -n "$pr" ]; then
                 number=$(jq -r .number <<< "$pr")
                 labels=$(jq -c '[.labels[].name]' <<< "$pr")
-                if jq -e --arg l "$ASAP_LABEL" 'index($l) != null' <<< "$labels" > /dev/null; then
-                  # Merged with the label on: it counts if the last one to add it is an admin (or trusted).
-                  actor=$(api --paginate "repos/$REPO/issues/$number/events" \
-                    --jq '.[] | select(.event == "labeled" and .label.name == env.ASAP_LABEL) | .actor.login' | tail -n 1)
-                  if [ -n "$actor" ] && { is_admin "$actor" || [[ " $TRUSTED_LABELERS " == *" $actor "* ]]; }; then
-                    lane=asap
-                  else
-                    echo "$ASAP_LABEL was added by ${actor:-nobody known}, no admin and not trusted: window"
-                  fi
-                fi
+                lane=$(pr_lane "$number" "$labels")
               else
                 # Only admins bypass the PR rule on the default branch; check anyway.
                 if ! is_admin "$pusher"; then
@@ -116,7 +149,7 @@ jobs:
               actor=$(jq -r .comment.user.login "$event")
               first=$(jq -r .comment.body "$event" | head -n 1 | tr -d '\r')
               if [ "$(jq -r '.issue.pull_request != null' "$event")" != true ] \
-                || ! [[ $first =~ ^/deploy[[:space:]]+(asap|now)[[:space:]]*$ ]]; then
+                || ! [[ $first =~ ^/deploy[[:space:]]+(asap|now|window)[[:space:]]*$ ]]; then
                 echo "no /deploy command on a PR"
                 exit 0
               fi

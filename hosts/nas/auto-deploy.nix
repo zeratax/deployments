@@ -3,8 +3,9 @@
 # Every push to `main` builds nixosConfigurations.nas in CI, pushes it to FlakeHub Cache and publishes
 # a private FlakeHub release with resolved store paths (.github/workflows/nas.yml). Merging a PR is the
 # approval; .github/workflows/deploy-request.yml then creates a GitHub deployment request for
-# environment `nas` with the PR's lane: `window` (default: everything on the NAS quiet for 30 min),
-# `asap` (only what this release interrupts is idle) or `now` (owner only: hard locks only).
+# environment `nas` with the PR's lane: `asap` (the default: only what this release interrupts is
+# idle), `window` (big changes: everything on the NAS quiet for 30 min) or `now` (owner only: hard
+# locks only). A release takes now over window over asap from the requests it covers.
 #
 # This timer (every 2 min, ./auto-deploy.sh) polls those requests, resolves the newest release with
 # `fh`, substitutes its closure (never builds: max-jobs 0) and applies it when the lane allows,

@@ -2,14 +2,16 @@ name: Deploy request
 
 # Every push to main (a merged PR, or an admin's direct push) becomes a GitHub deployment request per
 # host it deploys to, with a lane that says when:
-#   window   the default: when everything on the host has been quiet for a while (usually the night)
-#   asap     as soon as what this change interrupts is idle: the label `deploy:asap` on the PR when
-#            it is merged, or a comment `/deploy asap` on the merged PR
-#   now      only hard locks wait: a comment `/deploy now` on the merged PR
-# Labels and comments count only when a repository admin made them (and the label also when the
-# app-bump App set it: app bumps always go asap, ./app-bump.yml); agents suggest a lane in the PR
-# description instead. Merging is the approval; the lane changes when a host applies the newest
-# release of main, never what it applies (hosts/nas/AUTO-DEPLOY.md).
+#   asap     the default: as soon as what this change interrupts is idle
+#   window   for big changes: when everything on the host has been quiet for a while (usually the
+#            night). The label `deploy:window` on the PR when it is merged; anyone, agents included,
+#            may set it, since it only delays. Or a comment `/deploy window` on the merged PR.
+#   now      only hard locks wait: the label `deploy:now`, or a comment `/deploy now` on the merged PR
+# `deploy:now`, `deploy:asap` (which overrides a `deploy:window`) and comments count only when a
+# repository admin made them, or the app-bump App labelled its own bump (./app-bump.yml). Agents
+# suggest those in the PR description instead. A host ranks now over window over asap, so a window
+# change holds the release it is in until then. Merging is the approval; the lane changes when a
+# host applies the newest release of main, never what it applies (hosts/nas/AUTO-DEPLOY.md).
 #
 # No `pull_request_target`: GitHub blocks it on public repositories by default, and nothing here needs
 # it. A push to main runs main's own workflow files, and `issue_comment` runs the default branch's.
@@ -42,5 +44,6 @@ jobs:
       # Once PRs are labelled per affected host (host:nas, ...), add `target_label_prefix: "host:"`
       # and the other hosts with a deployer.
       targets: nas
-      # The app-bump App labels its own bumps deploy:asap (./app-bump.yml).
+      default_lane: asap
+      # The app-bump App labels its own bumps with the upstream PRs' lane (./app-bump.yml).
       trusted_labelers: zx-auto-bump[bot]
