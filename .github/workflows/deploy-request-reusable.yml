@@ -1,14 +1,18 @@
 name: Deploy request (reusable)
 
-# Called by a repository's deploy-request workflow on `pull_request_target` (closed, labeled) and
-# `issue_comment` (created). Creates one GitHub deployment per target for the PR's merge commit, with
-# the payload {"lane": "window" | "asap" | "now", "prs": [<number>]}. The deployer on each target polls
-# its environment's deployments and posts statuses back (queued "waiting for: ...", in_progress,
-# success, failure), which GitHub shows with the deployment.
+# Called by a repository's deploy-request workflow on `push` (the default branch) and `issue_comment`
+# (created). Creates one GitHub deployment per target for the pushed commit (or, for a comment, the
+# PR's merge commit), with the payload {"lane": "window" | "asap" | "now", "prs": [<number>...]}. The
+# deployer on each target polls its environment's deployments and posts statuses back (queued
+# "waiting for: ...", in_progress, success, failure), which GitHub shows with the deployment.
 #
-#   merged, no marker                   window
-#   label `deploy:asap`                 asap, if the last one to add the label is a repository admin
+#   push of a merged PR, no marker      window
+#   push of a merged PR with the label  asap, if the last one to add `deploy:asap` is a repository admin
+#   push without a PR                   window, if the pusher is an admin (only admins bypass the
+#                                       PR rule); with target_label_prefix, every target
 #   comment `/deploy asap|now`          asap or now, if the commenter is an admin; merged PRs only
+#
+# A label added after the merge does nothing (no event fires for it here): comment `/deploy asap`.
 #
 # Safe on public repositories: it never checks out or runs PR code, reads the event only through jq,
 # and needs no secret. No third-party actions (the runner's gh and jq), so there is nothing to pin.
@@ -40,6 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read # commits/<sha>/pulls
       deployments: write
       issues: read
       pull-requests: read
@@ -62,32 +67,40 @@ jobs:
           }
 
           case $GITHUB_EVENT_NAME in
-            pull_request_target)
-              number=$(jq -r .pull_request.number "$event")
-              if [ "$(jq -r .pull_request.merged "$event")" != true ]; then
-                echo "PR #$number is not merged: nothing to deploy yet"
-                exit 0
-              fi
-              sha=$(jq -r .pull_request.merge_commit_sha "$event")
-              labels=$(jq -c '[.pull_request.labels[].name]' "$event")
+            push)
+              sha=$(jq -r .after "$event")
+              pusher=$(jq -r .sender.login "$event")
+              # The merged PR whose merge commit (or, rebased, last commit) this push is. GitHub
+              # links the two right after the merge; give it a moment before calling it a direct push.
+              pr=
+              for try in 1 2 3; do
+                pr=$(api "repos/$REPO/commits/$sha/pulls" \
+                  | jq -c --arg sha "$sha" '[.[] | select(.merged_at != null and .merge_commit_sha == $sha)][0] // empty')
+                [ -n "$pr" ] && break
+                [ "$try" = 3 ] || sleep 10
+              done
               lane=window
-              if [ "$(jq -r .action "$event")" = labeled ]; then
-                # Added after the merge: an asap request for what is already merged.
-                actor=$(jq -r .sender.login "$event")
-                if [ "$(jq -r .label.name "$event")" != "$ASAP_LABEL" ] || ! is_admin "$actor"; then
-                  echo "label by $actor: no admin or not $ASAP_LABEL, no request"
+              if [ -n "$pr" ]; then
+                number=$(jq -r .number <<< "$pr")
+                labels=$(jq -c '[.labels[].name]' <<< "$pr")
+                if jq -e --arg l "$ASAP_LABEL" 'index($l) != null' <<< "$labels" > /dev/null; then
+                  # Merged with the label on: it counts if the last one to add it is an admin.
+                  actor=$(api --paginate "repos/$REPO/issues/$number/events" \
+                    --jq '.[] | select(.event == "labeled" and .label.name == env.ASAP_LABEL) | .actor.login' | tail -n 1)
+                  if [ -n "$actor" ] && is_admin "$actor"; then
+                    lane=asap
+                  else
+                    echo "$ASAP_LABEL was added by ${actor:-nobody known}, no admin: window"
+                  fi
+                fi
+              else
+                # Only admins bypass the PR rule on the default branch; check anyway.
+                if ! is_admin "$pusher"; then
+                  echo "push ${sha:0:7} by $pusher without a merged PR, and no admin: no request"
                   exit 0
                 fi
-                lane=asap
-              elif jq -e --arg l "$ASAP_LABEL" 'index($l) != null' <<< "$labels" > /dev/null; then
-                # Merged with the label on: it counts if the last one to add it is an admin.
-                actor=$(api --paginate "repos/$REPO/issues/$number/events" \
-                  --jq '.[] | select(.event == "labeled" and .label.name == env.ASAP_LABEL) | .actor.login' | tail -n 1)
-                if [ -n "$actor" ] && is_admin "$actor"; then
-                  lane=asap
-                else
-                  echo "$ASAP_LABEL was added by ${actor:-nobody known}, no admin: window"
-                fi
+                number=
+                labels='[]'
               fi
               ;;
             issue_comment)
@@ -117,22 +130,30 @@ jobs:
               exit 1
               ;;
           esac
-          if ! [[ $number =~ ^[0-9]+$ && $sha =~ ^[0-9a-f]{40}$ ]]; then
-            echo "no PR number or merge commit: '$number' '$sha'"
+          if ! [[ $sha =~ ^[0-9a-f]{40}$ ]] || { [ -n "$number" ] && ! [[ $number =~ ^[0-9]+$ ]]; }; then
+            echo "no commit, or a bad PR number: '$sha' '$number'"
             exit 1
+          fi
+          if [ -n "$number" ]; then
+            what="PR #$number"
+            prs="[$number]"
+          else
+            what="push ${sha:0:7}"
+            prs='[]'
           fi
 
           for target in $TARGETS; do
-            if [ -n "$LABEL_PREFIX" ] \
+            # A direct push has no labels; it was an admin's, so it goes to every target.
+            if [ -n "$LABEL_PREFIX" ] && [ -n "$number" ] \
               && ! jq -e --arg l "$LABEL_PREFIX$target" 'index($l) != null' <<< "$labels" > /dev/null; then
-              echo "PR #$number has no label $LABEL_PREFIX$target: no request for $target"
+              echo "$what has no label $LABEL_PREFIX$target: no request for $target"
               continue
             fi
-            body=$(jq -n --arg ref "$sha" --arg env "$target" --arg lane "$lane" --argjson pr "$number" '{
+            body=$(jq -n --arg ref "$sha" --arg env "$target" --arg lane "$lane" --argjson prs "$prs" --arg what "$what" '{
               ref: $ref, environment: $env, auto_merge: false, required_contexts: [],
-              payload: {lane: $lane, prs: [$pr]}, description: "\($lane): PR #\($pr)",
+              payload: {lane: $lane, prs: $prs}, description: "\($lane): \($what)",
               production_environment: true, transient_environment: false}')
             id=$(api -X POST "repos/$REPO/deployments" --input - --jq .id <<< "$body")
-            echo "request $id: $target, lane $lane, PR #$number, ${sha:0:7}"
-            echo "- $target: lane **$lane** for PR #$number (deployment $id)" >> "$GITHUB_STEP_SUMMARY"
+            echo "request $id: $target, lane $lane, $what, ${sha:0:7}"
+            echo "- $target: lane **$lane** for $what (deployment $id)" >> "$GITHUB_STEP_SUMMARY"
           done
