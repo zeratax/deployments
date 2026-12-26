@@ -173,6 +173,12 @@ in
               mountPoint = "/nix/.rw-store";
               size = 8192; # MB, sparse
             }
+            {
+              # ~ is a tmpfs; this keeps Nix's eval cache, uv's and gh's caches between boots.
+              image = "pi-cache.img";
+              mountPoint = "/home/pi/.cache";
+              size = 4096;
+            }
           ];
           writableStoreOverlay = "/nix/.rw-store";
         };
@@ -264,12 +270,20 @@ in
           "nix-command"
           "flakes"
         ];
+        # The NAS's own nixpkgs as a locked github: reference. Nix 2.35 re-hashes a `path:` input
+        # (even with narHash) on every call, 40k files over virtiofs: 25 s per `nix run`. A locked
+        # github: input is looked up by its store path instead (valid here through nix.nixPath),
+        # without network; with the eval cache on ~/.cache, `nix run` takes about 1 s (measured
+        # 2026-12-26; the first evaluation after a nixpkgs update still takes ~20 s).
         nix.registry.nixpkgs.to = {
-          type = "path";
-          inherit (pkgs) path;
+          type = "github";
+          owner = "NixOS";
+          repo = "nixpkgs";
+          inherit (inputs.nixpkgs-nas) rev narHash lastModified;
         };
-        nix.nixPath = [ "nixpkgs=${pkgs.path}" ];
+        nix.nixPath = [ "nixpkgs=${inputs.nixpkgs-nas}" ]; # not pkgs.path: that is a second copy
         systemd.tmpfiles.rules = [
+          "d /home/pi/.cache 0755 pi pi -"
           "d /home/pi/.config 0755 pi pi -"
           "d /home/pi/.config/jj 0755 pi pi -"
           "L+ /home/pi/.config/jj/config.toml - - - - ${piRoamGithub.jjConfig}"
