@@ -1,13 +1,119 @@
 # NAS: FlakeHub Cache, CI and pull deploys
 
+Merging a PR to `main` decides **what** goes live on the NAS. A **lane** decides only **when**.
+
+## How a change goes live
+
+1. A PR is merged to `main`. Merging is the approval; there is no separate deploy step.
+2. CI (`.github/workflows/nas.yml`) builds `nixosConfigurations.nas`, pushes the closure to FlakeHub
+   Cache, and publishes a private FlakeHub release `zeratax/deployments/0.1.<commit count>` with
+   `include-output-paths: true`, so FlakeHub knows the store path of each output. It publishes only
+   after the build succeeded.
+3. The request workflow (`.github/workflows/deploy-request.yml`) creates a GitHub deployment for the
+   environment `nas`: ref = the merge commit, payload `{"lane": …, "prs": [<number>]}`.
+4. On the NAS, `nas-auto-deploy.timer` (every 2 min) runs `nas-auto-deploy`. It applies the newest
+   release once one of the requests it covers is due by its lane, and reports every step back to
+   GitHub as a deployment status.
+
+## Lanes
+
+| Lane | Waits for | How to ask |
+|---|---|---|
+| `window` | every in-use check below idle for 30 min, and no hard lock | the default for every merge |
+| `asap` | the in-use checks of what this release interrupts, and no hard lock | label `deploy:asap` on the PR (before or after merging), or comment `/deploy asap` on the merged PR |
+| `now` | only hard locks | comment `/deploy now` on the merged PR, when an `asap` deploy has waited too long |
+
+- Labels and comments count only when a repository admin made them (the workflow asks GitHub for the
+  actor's permission; for a label it checks whoever added it last). Agents don't pick a lane: they
+  write "Suggest ASAP: <why>" in the PR description, and the owner decides where they decide the merge.
+- A release usually carries several merged PRs. It takes the most urgent lane among the pending
+  requests it covers.
+- **The lane changes when, never what.** Every lane applies only the CI-built release of `main`, and
+  every check below except the waits applies to all of them.
+
+## What the deployer does on each run
+
+1. **Requests.** `GET /repos/zeratax/deployments/deployments?environment=nas` with `If-None-Match`:
+   an unchanged list answers `304`, which costs nothing against the rate limit. A request is pending
+   until it has a final status; only requests created by `github-actions[bot]` (the workflow) in the
+   last 14 days count. No pending request: done.
+2. **Hard locks** hold every lane, `now` included: a backup, offsite copy or scrub (`busyUnits`), or
+   another deploy (`/run/nas-auto-deploy.lock`; a manual deploy can take it too:
+   `flock /run/nas-auto-deploy.lock …`).
+3. **The release.** `fh list releases` gives the newest release and its commit; `fh resolve
+   zeratax/deployments/=<version>#nixosConfigurations.nas` its store path. A request whose commit the
+   release contains (GitHub's compare API) is covered by it. A newer commit waits for its release; a
+   commit that is not on `main` fails.
+4. **Already running:** covered requests succeed ("running 0.1.N").
+5. **A hand deploy holds every lane.** If the running system is none of the newest 20 releases, a
+   switch would drop it, so every covered request waits ("hand deploy (gen 55) is running, no
+   release; main would drop it"), and one push says so. It stays on hold until a release is that
+   system (merge it) or an admin comments `/deploy now` after it was activated.
+6. **Substitute only** (`max-jobs 0`): nothing is built or evaluated on the NAS.
+7. **Refuses** a release that changes Immich, Paperless, PostgreSQL, Jellyfin or docker
+   (`statefulPackages`, from `nix store diff-closures`): the first three run one-way DB migrations
+   and need a dump and a person, a docker daemon restart restarts every container. It stays refused
+   until a newer release comes along. The compose stacks under `/volume2/docker` are not part of the
+   system closure, so no deploy changes their images.
+8. **What it interrupts:** `switch-to-configuration dry-activate` lists the units a switch would
+   restart or stop.
+9. **The lane** (in-use checks below).
+10. `dry-activate` (the default): the covered requests get the status `inactive`, "dry run: would
+    switch to 0.1.N now (asap); interrupts pi-roam.service …", and one push per release.
+    `switch`: sets the system profile, switches, waits for queued jobs, and rolls back to the running
+    generation (`--set` to it, not "previous generation") if `switch-to-configuration` failed (it
+    exits non-zero when a unit fails to start), sshd is down or `lan0` (`healthInterface`) has no
+    IPv4 address. A push either
+    way, and a reminder when the kernel changed (a switch does not reboot).
+
+`fh apply nixos` does resolve, realise, profile and switch in one command; the deployer runs the steps
+itself so it can check the exact path it is about to activate and roll back.
+
+### In-use checks
+
+| Check | In use when | Interrupted by a restart or stop of | Lanes |
+|---|---|---|---|
+| a Roam agent run | a row of `"pi.sessions.store:pi.sessions.conversations"` in Roam's `store.sqlite` (read with `sqlite3 -readonly`) whose `run` is not `{"kind":"idle"}` | `pi-roam.service` | window, asap |
+| VM `<name>` in use | `microvm@<name>` runs and the last report of its `roam-idle` (`roam-vms.nix`, in the unit's journal) is a "busy:" line, or there is none yet; idle after 5 quiet minutes | `microvm@`, `microvm-virtiofsd@`, `microvm-tap-interfaces@`, `microvm-macvtap-interfaces@`, `microvm-pci-devices@<name>`, `<name>-ssh.service` | window, asap |
+| archive-browser's nightly jobs | `archive-enrich` (stopped after 95 min), `archive-watch` or `archive-embed` (no time limit) runs | `archive-browser.service` and those three | window, asap |
+| an interactive SSH login | a user session on a pseudo-terminal that logind does not count as idle (input within 30 min) | (any) | window only |
+
+A check that fails (an unreadable store, say) counts as in use: the deploy waits and says so. Jellyfin
+streams and docker need no check: both are covered by `statefulPackages` already. Everything else
+restarts freely. More checks: `nas.autoDeploy.inUse.<name> = { description; units; windowOnly;
+command; }` (`command` exits 0 when idle, 1 when in use).
+
+`asap` waits only for checks whose units the release restarts or stops. If it waits longer than 30
+min, one push says for what and links the PRs; `/deploy now` there goes ahead.
+
+### Statuses
+
+What GitHub shows with each deployment request:
+
+| State | Description |
+|---|---|
+| `queued` | "waiting for: …": a hard lock, the release of a newer commit, a hand deploy, the closure in the cache, what is in use, or the window |
+| `in_progress` | "switching to 0.1.N (lane)" |
+| `success` | "switched to 0.1.N (lane)", or "running 0.1.N" when the system already had it |
+| `failure` | "rolled back: …", "0.1.N needs a person (dump first): immich", or "… is not on main" |
+| `inactive` | "dry run: would switch to 0.1.N now (lane); interrupts …" (`action = "dry-activate"`) |
+
+A status is posted only when it changes. A push to `main` without a PR creates no request; it goes live
+with the next one.
+
 ## Pieces
 
 | Piece | Where | State |
 |---|---|---|
 | Determinate Nix, FlakeHub Cache as a substituter | `default.nix` imports `inputs.determinate.nixosModules.default` | in the config; needs a login on the box |
-| CI build of `nixosConfigurations.nas`, pushed to FlakeHub Cache | `.github/workflows/nas.yml`, job `build` | runs on pushes to `nas-nixos` / `nas-deploy` |
-| Private FlakeHub release with resolved store paths | same workflow, job `publish` | only on pushes to `nas-deploy`, only after `build` passed |
-| Pull deploy timer | `auto-deploy.nix`, `nas.autoDeploy` | off; `action = "dry-activate"` by default |
+| CI build of `nixosConfigurations.nas`, pushed to FlakeHub Cache | `.github/workflows/nas.yml`, job `build` | runs on pushes to `main` |
+| Private FlakeHub release with resolved store paths | same workflow, job `publish` | every push to `main`, after `build` passed |
+| Deployment requests with a lane | `.github/workflows/deploy-request.yml`, calling `deploy-request-reusable.yml` | on merges, `deploy:asap` labels and `/deploy` comments |
+| Deployer | `auto-deploy.nix` + `auto-deploy.sh`, `nas.autoDeploy` | off; `action = "dry-activate"` by default |
+| VM test | `tests/auto-deploy.nix` (`checks.x86_64-linux.auto-deploy`) | lanes, holds, statuses and real switches against stand-ins for GitHub and FlakeHub |
+
+The request workflow is written to move to a shared repository as a reusable workflow; every repo
+with a deploy target then calls it with its targets.
 
 ## One-time setup
 
@@ -20,12 +126,16 @@
    Check: `nix config show | grep substituters` lists `https://cache.flakehub.com/`, and
    `/nix/var/determinate/netrc` exists. Device tokens last at most 90 days
    (`determinate-nixd auth token device list`), so the login has to be repeated; the deploy unit
-   says so in its log when the netrc is missing.
+   says so in a push when `fh` fails.
 2. **Private input:** CI fetches `archive-browser` (private, `git+ssh`). Create a read-only deploy key
    on that repository and store its private half as the Actions secret `ARCHIVE_BROWSER_DEPLOY_KEY`
    of this repository.
 3. **FlakeHub org:** the FlakeHub GitHub app must be installed for the owner, on a plan with
    FlakeHub Cache and private flakes.
+4. **GitHub token for the NAS:** a GitHub App with the repository permission `deployments: write`
+   (nothing else), installed on this repository. A timer on the NAS mints installation tokens from
+   its key (1 h each) into a file; `nas.autoDeploy.github.tokenFile` names that file, which the
+   deployer reads on every run. No person's token.
 
 ### First switch to Determinate Nix
 
@@ -61,60 +171,42 @@ nix build --eval-store auto --store ssh-ng://root@192.168.178.161 --no-link --pr
 
 Once CI has built a commit, the NAS substitutes it from FlakeHub Cache instead of building.
 
-## Pull deploys
+A switch by hand is a hand deploy: automatic deploys hold until a release is exactly that system.
+Merge what you deployed, or comment `/deploy now` to have the next release replace it.
 
-### Flow
+## Trust
 
-1. Push a commit to `nas-deploy` (usually a fast-forward to a `nas-nixos` commit that CI already built).
-2. CI builds `nixosConfigurations.nas` and pushes the closure to FlakeHub Cache.
-3. The `publish` job publishes a private release `zeratax/deployments/0.1.<commit count>` with
-   `include-output-paths: true`, so FlakeHub knows the store path of each output.
-4. On the NAS, `nas-auto-deploy.timer` (every 15 min) runs `nas-auto-deploy`:
-   - takes `/run/nas-auto-deploy.lock` and skips quietly while a backup, offsite copy, scrub or
-     another `switch-to-configuration` runs. Manual deploys can take the same lock
-     (`flock /run/nas-auto-deploy.lock …`);
-   - `fh resolve zeratax/deployments/0.1#nixosConfigurations.nas` gives the newest release's store
-     path; if it is the running system, it stops. If `fh resolve` fails (no login, expired token)
-     it sends one push and waits for the login;
-   - realises it with `max-jobs 0`, so the path must come from the cache, and nothing is built or
-     evaluated on the box;
-   - **refuses** a release that changes Immich, Paperless, PostgreSQL, Jellyfin or docker
-     (`nix store diff-closures`): the first three run one-way DB migrations and need a dump and a
-     person first, a docker daemon restart restarts every container. It sends a push and
-     remembers the path, so it does not repeat itself. The compose stacks under `/volume2/docker`
-     are not part of the system closure, so no deploy changes their images;
-   - `dry-activate` (the default): runs `switch-to-configuration dry-activate` and reports once per
-     release;
-   - `switch`: sets the system profile, switches, waits for queued jobs, and rolls back to the
-     running generation (`--set` to it, not "previous generation") if `switch-to-configuration`
-     failed (it exits non-zero when a unit fails to start), sshd is down or lan0 has no address.
-     A push either way, and a reminder when the kernel changed (a switch does not reboot).
+Whoever can merge to `main`, change the workflows, publish to the FlakeHub org or change one of the
+actions `nas.yml` uses can make the NAS activate a system as root. `main` is already protected: the
+ruleset "default branch: PR + approval" requires a pull request with an approval and blocks force pushes
+and deletion (repository admins can bypass it). The actions are pinned to commits,
+the request workflow uses none, and there is no `pull_request` trigger: fork PRs get neither OIDC nor
+the deploy key, and the request workflow runs from the base branch (`pull_request_target`) without
+checking out PR code. Substitution checks the cache's signatures, so the closure is what CI built.
 
-`fh apply nixos` does the same resolve/realise/profile/switch in one command; the script uses
-`fh resolve` instead so it can check the exact path it is about to activate and roll back.
+A deployment request changes only the timing. A forged request can make a release that is already on
+`main` go live sooner: with `now` it skips the in-use checks and replaces a hand deploy, but it never
+passes a hard lock or a refused release. The deployer counts only requests created by
+`github-actions[bot]` (`nas.autoDeploy.github.creators`), and the workflow counts lanes only from
+repository admins.
 
-### Trust
-
-Whoever can push to `nas-deploy`, change the workflow, publish to the FlakeHub org or change one of
-the actions the workflow uses can make the NAS activate a system as root. The actions are pinned to
-commits and there is no `pull_request` trigger (fork PRs get neither OIDC nor the deploy key).
-Protect `nas-deploy` on GitHub (owner only). Substitution checks the cache's signatures, so the
-closure is what CI built.
-
-### Rollout
+## Rollout
 
 1. Burn-in finalized (`nas-cutover-first-boot --finalize`).
-2. NAS logged in to FlakeHub, CI green, a first release published from `nas-deploy`. Check with a
-   test publish that flakehub-push accepts `rolling: true` from a branch other than the default
-   one (unverified), and how long `include-output-paths` takes: it evaluates every output of the
-   flake (surface, navi, the installer images), so a broken unrelated output blocks NAS releases.
-   If either is a problem, publish tags (`v0.1.N`) or a sub-flake (`directory:`) with only
-   `nixosConfigurations.nas`.
-3. `nas.autoDeploy.enable = true;` (still `dry-activate`). Watch a few runs:
-   `journalctl -u nas-auto-deploy`.
+2. This setup merged to `main` by a pull request, CI green, a first release published from `main`.
+   Check:
+   - that `fh resolve zeratax/deployments/=0.1.N#nixosConfigurations.nas` resolves that exact
+     release (FlakeHub's exact-version requirement; unverified);
+   - how long `include-output-paths` takes: it evaluates every output of the flake (surface, navi,
+     the installer images), so a broken unrelated output blocks NAS releases. If that is a problem,
+     publish a sub-flake (`directory:`) with only `nixosConfigurations.nas`.
+3. The GitHub App and its token file on the NAS, then `nas.autoDeploy.enable = true;` (still
+   `dry-activate`). Merge a few PRs and watch: the deployment statuses ("waiting for: …", "dry run:
+   would switch …"), whether GitHub shows them on the PR pages (the requests are for the merge
+   commit, not the PR's head; unverified), and `journalctl -u nas-auto-deploy`.
 4. `nas.autoDeploy.action = "switch";`
 
-### Limits
+## Limits
 
 - No magic rollback: the health check runs on the box itself, so nothing outside confirms
   reachability. A generation that does not boot is caught by systemd-boot's boot counting
@@ -122,3 +214,8 @@ closure is what CI built.
 - Kernel and initrd changes take effect only at the next reboot, which stays manual.
 - The stateful-package list matches closure names as `nix store diff-closures` prints them; a
   service that moves to a differently named package has to be added to `statefulPackages`.
+- The Roam check knows Roam's table name, the VM check `roam-idle`'s log lines. If either changes,
+  the check counts as in use and `asap` deploys that interrupt Roam or the VM wait until the VM
+  stops or `/deploy now`.
+- With archive-browser's nightly jobs running, a switch that does not restart them still waits up to
+  2 min for their start jobs before the health check.
