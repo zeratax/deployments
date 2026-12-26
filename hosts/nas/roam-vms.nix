@@ -338,6 +338,8 @@ in
         ];
 
         # Idle: pi's processes other than sshd and pi-env's daemon, checked every minute.
+        # auto-deploy.nix reads its "busy: " and "page cache dropped" lines from this VM's console
+        # (the NAS journal) to tell whether a deploy may restart the VM: keep those words.
         systemd.services.roam-idle = {
           description = "Power off when nothing of pi's has run for ${toString idleMinutes} min";
           path = with pkgs; [
