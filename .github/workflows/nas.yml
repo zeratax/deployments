@@ -4,9 +4,10 @@ name: NAS
 # Only the NAS: DeterminateSystems/ci builds every output (surface, navi, the installer images,
 # the VM tests) and has no way to narrow that down.
 #
-# A push to `nas-deploy` also publishes a private FlakeHub release with resolved output paths, which
-# the NAS's nas-auto-deploy timer applies (hosts/nas/auto-deploy.nix, hosts/nas/AUTO-DEPLOY.md). The
-# publish job only runs after the build succeeded, so the NAS never sees a release that did not build.
+# Every push to `main` also publishes a private FlakeHub release with resolved output paths. Merging
+# is the approval: the NAS's nas-auto-deploy timer applies the newest release once a deployment
+# request for it is due (hosts/nas/auto-deploy.nix, hosts/nas/AUTO-DEPLOY.md). The publish job only
+# runs after the build succeeded, so the NAS never sees a release that did not build.
 #
 # Actions are pinned to commits: whoever can change them can publish what the NAS activates as root.
 # No pull_request trigger: fork PRs get neither OIDC nor the deploy key.
@@ -15,13 +16,13 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - nas-nixos
-      - nas-deploy
+      - main
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Never cancel a nas-deploy run, it may be halfway through publishing.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/nas-deploy' }}
+  # Never cancel a run on main, it may be halfway through publishing. A newer push waits; GitHub
+  # keeps only the newest waiting run, whose release contains the skipped commits.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
@@ -42,7 +43,7 @@ jobs:
         run: nix build -L --no-link --print-out-paths .#nixosConfigurations.nas.config.system.build.toplevel
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/nas-deploy'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
