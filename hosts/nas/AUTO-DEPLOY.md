@@ -109,7 +109,7 @@ with the next one.
 | CI build of `nixosConfigurations.nas`, pushed to FlakeHub Cache | `.github/workflows/nas.yml`, job `build` | runs on pushes to `main` |
 | Private FlakeHub release with resolved store paths | same workflow, job `publish` | every push to `main`, after `build` passed |
 | Deployment requests with a lane | `.github/workflows/deploy-request.yml`, calling `deploy-request-reusable.yml` | on merges, `deploy:asap` labels and `/deploy` comments |
-| Deployer | `auto-deploy.nix` + `auto-deploy.sh`, `nas.autoDeploy` | off; `action = "dry-activate"` by default |
+| Deployer | `auto-deploy.nix` + `auto-deploy.sh`, `nas.autoDeploy`; token: `auto-deploy-github.nix` | on, `action = "dry-activate"` |
 | VM test | `tests/auto-deploy.nix` (`checks.x86_64-linux.auto-deploy`) | lanes, holds, statuses and real switches against stand-ins for GitHub and FlakeHub |
 
 The request workflow is written to move to a shared repository as a reusable workflow; every repo
