@@ -267,6 +267,8 @@ in
         ++ guestTmpfiles;
 
         # Idle: pi's processes other than sshd and pi-env's daemon, checked every minute.
+        # Names as the kernel cuts them, to 15 characters: Roam starts its daemon as pi-env-<hash>, and
+        # dbus-broker(-launch) stays behind once something used pi's user bus.
         # auto-deploy.nix reads its "busy: " and "page cache dropped" lines from this VM's console
         # (the NAS journal) to tell whether a deploy may restart the VM: keep those words.
         systemd.services.roam-idle = {
@@ -284,7 +286,7 @@ in
             seen=/run/roam-idle.seen
             dropped=/run/roam-idle.dropped
             [ -e $last ] || touch $last
-            busy=$(ps -u pi -o comm= | grep -v -x -E 'sshd|sshd-session|sshd-auth|pi-env|systemd|\(sd-pam\)' | sort | uniq -c | tr -s ' \n' ' ')
+            busy=$(ps -u pi -o comm= | grep -v -x -E 'sshd|sshd-session|sshd-auth|pi-env(-[0-9a-f]+)?|dbus-broker(-lau)?|systemd|\(sd-pam\)' | sort | uniq -c | tr -s ' \n' ' ')
             if [ -n "''${busy// /}" ]; then
               touch $last
               rm -f $dropped
