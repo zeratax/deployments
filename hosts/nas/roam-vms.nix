@@ -2,10 +2,11 @@
 # in a machine of their own instead of as `roam` on the NAS (design: vault "hosts/nas/Pi Roam on
 # NixOS"). One file per folder in roam/: what it may see and reach; roam/vm.nix makes the VM from it.
 #
-# How Roam uses one: an SSH host in the folder's Settings (Host 127.0.0.1, Port 2200+<net>, User pi,
-# and either "This machine's SSH setup" with a key of roam's whose public half is in the folder's file, or
-# "Pi's key", whose public key goes into /var/lib/microvms/<name>/ssh/authorized_keys). At first use the server copies pi-env's daemon onto the VM; the agents' tools, terminals and Files then run
-# there, while sessions, plugins and MCP server things stay in Roam.
+# How Roam uses one: an SSH host "microvm - <folder>" in the folder's Settings (Host 127.0.0.1, Port
+# 2200+<net>, User pi). Its public key is in the folder's file (authorizedKeys), nowhere else; the private
+# half is a key file of roam's ("This machine's SSH setup") or in Roam's vault ("Pi's key"). At first use
+# the server copies pi-env's daemon onto the VM; the agents' tools, terminals and Files then run there,
+# while sessions, plugins and MCP server things stay in Roam.
 #
 # - Starts on first use: <name>-ssh.socket listens on 127.0.0.1; a connection starts microvm@<name>
 #   and proxies to its sshd. Roam keeps its connection to a machine open, so the VM judges idleness
@@ -14,7 +15,7 @@
 # - Shares (virtiofs; uid 1120 is roam on the NAS and pi in the VM, so files keep their owner): the
 #   folder and its notes, as its file says; and for every VM the friction log ~/atlas/AGENTS/friction
 #   (rw), the NAS's /nix/store (ro, with a writable overlay on a disk image, so `nix run` works),
-#   /run/<name> (ro: the GitHub token), the sshd host key and authorized_keys (ro, root's).
+#   /run/<name> (ro: the GitHub token), the sshd host key (ro, root's).
 # - Network: a routed tap, 10.77.<net>.0/30, NAT out of lan0. The VM reaches the internet and the LAN
 #   hosts and ports its file names, nothing else: not the NAS, the LAN, Docker, the tailnet, other
 #   VMs, no IPv6. Enforced in mangle PREROUTING, before Docker's DNAT and FORWARD's ACCEPT policy.
