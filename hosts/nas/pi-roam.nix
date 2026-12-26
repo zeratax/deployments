@@ -44,6 +44,8 @@ let
     tokenFile = "/run/pi-roam-github/token";
   };
 
+  # Optional $1: the request body, to limit the token to some repositories and permissions (the
+  # folder VMs, roam-vms.nix); without it the token has everything the installation has.
   mintToken = pkgs.writeShellApplication {
     name = "pi-roam-github-token";
     runtimeInputs = with pkgs; [
@@ -53,6 +55,11 @@ let
       coreutils
     ];
     text = ''
+      body=''${1:-}
+      limit=()
+      if [ -n "$body" ]; then
+        limit=(-H 'Content-Type: application/json' --data-raw "$body")
+      fi
       key=${config.sops.secrets."pi-roam-github-app-key".path}
       b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
       now=$(date +%s)
@@ -63,6 +70,7 @@ let
       resp=$(printf 'Authorization: Bearer %s.%s.%s\n' "$h" "$p" "$s" \
         | curl -fsS --retry 3 -X POST -H @- \
             -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "''${limit[@]}" \
             "https://api.github.com/app/installations/${toString github.installationId}/access_tokens")
       token=$(jq -r '.token // empty' <<<"$resp")
       expires=$(jq -r '.expires_at // empty' <<<"$resp")
@@ -78,41 +86,60 @@ let
     '';
   };
 
-  # git: answers only for github.com, with the current installation token.
-  gitCredential = pkgs.writeShellScript "pi-roam-git-credential" ''
-    [ "$1" = get ] || exit 0
-    host=
-    while IFS= read -r line && [ -n "$line" ]; do
-      case $line in host=*) host=''${line#host=} ;; esac
-    done
-    [ "$host" = github.com ] || exit 0
-    token=$(cat ${github.tokenFile} 2>/dev/null) || exit 0
-    printf 'username=x-access-token\npassword=%s\n' "$token"
-  '';
+  # git: answers only for github.com, with the current installation token. The mk* take the token
+  # file, so the folder VMs (roam-vms.nix) use the same with their own token.
+  mkGitCredential =
+    tokenFile:
+    pkgs.writeShellScript "pi-roam-git-credential" ''
+      [ "$1" = get ] || exit 0
+      host=
+      while IFS= read -r line && [ -n "$line" ]; do
+        case $line in host=*) host=''${line#host=} ;; esac
+      done
+      [ "$host" = github.com ] || exit 0
+      token=$(cat ${tokenFile} 2>/dev/null) || exit 0
+      printf 'username=x-access-token\npassword=%s\n' "$token"
+    '';
   jjConfig = pkgs.writeText "pi-roam-jj-config.toml" ''
     [user]
     name = "${github.botName}"
     email = "${github.botEmail}"
   '';
-  gitConfig = pkgs.writeText "pi-roam-gitconfig" ''
-    [user]
-    	name = ${github.botName}
-    	email = ${github.botEmail}
-    [credential "https://github.com"]
-    	helper = ${gitCredential}
-  '';
+  mkGitConfig =
+    tokenFile:
+    pkgs.writeText "pi-roam-gitconfig" ''
+      [user]
+      	name = ${github.botName}
+      	email = ${github.botEmail}
+      [credential "https://github.com"]
+      	helper = ${mkGitCredential tokenFile}
+    '';
 
   # gh with the current installation token (the token changes every 45 min, so no gh login).
-  ghWithToken = pkgs.writeShellScriptBin "gh" ''
-    if ! token=$(cat ${github.tokenFile} 2>/dev/null); then
-      echo "gh: no GitHub App token in ${github.tokenFile} (see pi-roam-github-token.service)" >&2
-      exit 1
-    fi
-    GH_TOKEN=$token exec ${lib.getExe pkgs.gh} "$@"
-  '';
+  mkGh =
+    tokenFile:
+    pkgs.writeShellScriptBin "gh" ''
+      if ! token=$(cat ${tokenFile} 2>/dev/null); then
+        echo "gh: no GitHub App token in ${tokenFile} (see pi-roam-github-token.service)" >&2
+        exit 1
+      fi
+      GH_TOKEN=$token exec ${lib.getExe pkgs.gh} "$@"
+    '';
+  gitConfig = mkGitConfig github.tokenFile;
+  ghWithToken = mkGh github.tokenFile;
 in
 {
   imports = [ ./notify.nix ];
+
+  # For the folder VMs (roam-vms.nix): the same App and identity, with tokens of their own.
+  _module.args.piRoamGithub = {
+    inherit
+      mintToken
+      mkGitConfig
+      mkGh
+      jjConfig
+      ;
+  };
 
   users.groups.roam.gid = 1120;
   users.users.roam = {

@@ -55,6 +55,11 @@
     # Determinate Nix (determinate-nixd + FlakeHub Cache), same pattern as nixos-config; NAS only
     # for now. No `follows` on nixpkgs: Determinate says that causes FlakeHub Cache misses.
     determinate.url = "https://flakehub.com/f/DeterminateSystems/determinate/*";
+    # microvm.nix: the VMs Pi Roam's folders work in (hosts/nas/roam-vms.nix). NAS only.
+    microvm = {
+      url = "github:microvm-nix/microvm.nix";
+      inputs.nixpkgs.follows = "nixpkgs-nas";
+    };
 
     # ── surface desktop inputs (migrated from the old nixos-config flake) ──
     niri = {

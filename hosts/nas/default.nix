@@ -28,6 +28,7 @@
     ./user-services.nix
     ./pi-roam-sync.nix # house notes into Pi Roam, Roam's journal into the vault (root)
     ./pi-roam.nix # Pi Roam, native (roam.abdinghoff.org -> 127.0.0.1:8801, user roam)
+    ./roam-vms.nix # VMs Pi Roam's folders work in (microvm.nix; try-out: roam-ha)
     ./home-briefing-sync.nix # merged home-briefing PRs into the live checkout
     ./immich.nix # native Immich (IMMICH-CUTOVER.md)
     ./paperless.nix # native Paperless (PAPERLESS-CUTOVER.md)
