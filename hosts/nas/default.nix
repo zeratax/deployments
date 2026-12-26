@@ -40,7 +40,8 @@
     ./caddy.nix # the edge, replacing the Traefik container (CADDY-CUTOVER.md)
     ./crowdsec.nix
     ./cutover.nix # ownership list, first-boot units and helper (installer RUNBOOK)
-    ./auto-deploy.nix # pull deploys from FlakeHub (AUTO-DEPLOY.md); off until the burn-in is finalized
+    ./auto-deploy.nix # pull deploys from FlakeHub (AUTO-DEPLOY.md)
+    ./auto-deploy-github.nix # the deployer's GitHub App token (deployments: write on this repo)
   ];
 
   # Production certs (staging issued 7/8 on 12-05); HSTS one day while the new edge settles (Jona, 12-05).
