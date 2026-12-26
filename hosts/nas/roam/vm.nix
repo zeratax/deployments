@@ -7,7 +7,7 @@
   mem ? 2560, # MB; never exactly 2048, QEMU hangs there
   storeOverlaySize ? 8192, # MB, sparse: what Nix fetches and builds in the VM
   cacheSize ? 4096, # MB, sparse: ~/.cache
-  githubRepos, # zeratax/<repo>: contents and pull requests, write
+  githubRepos, # zeratax/<repo>: contents and pull requests, write; CI results, read
   lan ? [ ], # [ { host = "192.168.…"; ports = [ … ]; } ], TCP; the rest of the LAN is closed
   authorizedKeys, # public keys that sign in as pi, Roam's SSH host for this folder
   shares, # the folder and its notes, from `{ roamHome, vault }`
@@ -60,6 +60,11 @@ let
     permissions = {
       contents = "write";
       pull_requests = "write";
+      # CI results of its pull requests. The App must have a permission before it is named here: GitHub
+      # refuses the whole request otherwise, and the VMs get no token.
+      checks = "read";
+      statuses = "read";
+      actions = "read";
     };
   };
 
