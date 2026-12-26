@@ -45,10 +45,11 @@ let
   roam = pkgs.pi-roam;
 
   # GitHub: the App "Pi Roam Bot" (installed on all of zeratax's repos; Contents, Pull requests,
-  # Artifact metadata; no Workflows). `main` everywhere needs a PR with one approval, and the App
-  # is on no bypass list (vault: hosts/nas/Pi Roam on NixOS § 4). `roam` never sees the App's key:
-  # pi-roam-github-token (root, no capabilities) mints a 1 h installation token every 45 min into
-  # /run/pi-roam-github/token (root:roam 0640); git and gh read only that.
+  # Artifact metadata; Checks, Commit statuses and Actions to read; no Workflows). `main` everywhere
+  # needs a PR with one approval, and the App is on no bypass list (vault: hosts/nas/Pi Roam on NixOS
+  # § 4). `roam` never sees the App's key: pi-roam-github-token (root, no capabilities) mints a 1 h
+  # installation token every 45 min into /run/pi-roam-github/token (root:roam 0640); git and gh read
+  # only that.
   github = {
     appId = 6396725;
     installationId = 197494722;

@@ -21,7 +21,8 @@
 #   the tailnet, other VMs, no IPv6. Enforced in mangle PREROUTING, before Docker's DNAT and FORWARD's
 #   ACCEPT policy.
 # - GitHub: the Pi Roam Bot App, with a token of its own limited to the folder's repositories
-#   (contents, pull requests), minted on the NAS every 45 min; the App's key never enters the VM.
+#   (contents, pull requests; CI results to read), minted on the NAS every 45 min; the App's key never
+#   enters the VM.
 { inputs, ... }:
 {
   imports = [
