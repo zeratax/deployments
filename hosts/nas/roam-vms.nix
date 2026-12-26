@@ -38,7 +38,7 @@ let
   roamHome = "/var/lib/pi-roam"; # pi-roam.nix
   haFolder = "${roamHome}/homeassistant"; # the Home Assistant project's folder (pi-roam.nix)
   vault = "${roamHome}/atlas"; # pi-roam-vault.nix: the idmapped mount of jonaa's vault
-  # Every folder VM: the vault-wide friction log, read-write (Jona, 2026-12-26: every session can
+  # Every folder VM: the vault-wide friction log, read-write (the owner, 2026-12-26: every session can
   # always write down what got in its way), at the path main sessions use; its template read-only.
   frictionShares = [
     {
@@ -187,7 +187,7 @@ in
             ]
           ++ [
             # The vault (pi-roam-vault.nix: roam's view, so pi writes as jonaa), at the paths main
-            # sessions see under ~/atlas. The folder's own notes read-write, all of them (Jona,
+            # sessions see under ~/atlas. The folder's own notes read-write, all of them (the owner,
             # 2026-12-26: it needs to know about the people too); its AGENTS read-only, mounted over
             # them, because agents follow those instead of checking them; the house plan read-only.
             {

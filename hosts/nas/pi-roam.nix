@@ -21,7 +21,7 @@
 #   (NoNewPrivileges). Home /var/lib/pi-roam on the NVMe system disk; ProtectHome hides /home.
 # - `pi-roam start` runs Roam's own supervisor, so restarts from the Plugins page and the agents'
 #   restart tool work (`pi-roam server` would run without it).
-# - Device policy /etc/pi/pi.json: agents may make plugins (Jona, 2026-12-25: without that Roam is
+# - Device policy /etc/pi/pi.json: agents may make plugins (the owner, 2026-12-25: without that Roam is
 #   of little use), so the owner's plugin folder loads and `dir:` sources anywhere in roam's home
 #   install. Accepted risk: an agent can run code in the server, which holds the sign-ins. Sources
 #   from elsewhere only from zeratax's GitHub and the Automation plugin; no Radius relay (public
@@ -177,7 +177,7 @@ in
     };
   };
 
-  # Home Assistant with full access (Jona, 2026-12-26: not just what Assist exposes): the HA-MCP
+  # Home Assistant with full access (the owner, 2026-12-26: not just what Assist exposes): the HA-MCP
   # integration inside HA (ha-mcp 9.5.0, acting as an HA administrator account, local network only).
   # NOT configured here: entries of /etc/pi/mcp.json (and of the Pi's own mcp.json) are servers at
   # Global, and Global's tools reach every folder below. The server is a thing in the "Home Assistant"
