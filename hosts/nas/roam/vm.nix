@@ -9,9 +9,9 @@
   cacheSize ? 4096, # MB, sparse: ~/.cache
   githubRepos, # zeratax/<repo>: contents and pull requests, write
   lan ? [ ], # [ { host = "192.168.…"; ports = [ … ]; } ], TCP; the rest of the LAN is closed
-  authorizedKeys ? [ ], # public keys that sign in as pi, besides stateDir/ssh/authorized_keys on the NAS
+  authorizedKeys, # public keys that sign in as pi, Roam's SSH host for this folder
   shares, # the folder and its notes, from `{ roamHome, vault }`
-  prepareDescription ? "Host key and Pi's key file for VM ${name}",
+  prepareDescription ? "Host key for VM ${name}",
   prepareExtra ? "", # shell, run on the NAS as root before each start
   guestTmpfiles ? [ ], # tmpfiles rules in the VM
   guest ? { }, # more NixOS configuration for the VM
@@ -44,7 +44,7 @@ let
       readOnly = true;
     }
   ];
-  stateDir = "${config.microvm.stateDir}/${name}"; # host key, Pi's public key, disk images
+  stateDir = "${config.microvm.stateDir}/${name}"; # host key, disk images
   runDir = "/run/${name}"; # root:roam 0750: the GitHub token and what prepareExtra puts there
   tap = "vm-${name}";
   mac = "02:00:0a:4d:0${toString net}:02";
@@ -63,8 +63,8 @@ let
     };
   };
 
-  # Before each start: the sshd host key (made once, so Roam's trusted key stays valid), the file
-  # for Pi's key, and what the folder adds (prepareExtra).
+  # Before each start: the sshd host key (made once, so Roam's trusted key stays valid) and
+  # what the folder adds (prepareExtra).
   prepare = pkgs.writeShellScript "${name}-prepare" (
     ''
       set -eu
@@ -78,9 +78,6 @@ let
       if [ ! -s ${stateDir}/ssh/ssh_host_ed25519_key ]; then
         ssh-keygen -q -t ed25519 -N "" -C ${name} -f ${stateDir}/ssh/ssh_host_ed25519_key
       fi
-      [ -e ${stateDir}/ssh/authorized_keys ] || install -m 0644 /dev/null ${stateDir}/ssh/authorized_keys
-      chown root:root ${stateDir}/ssh/authorized_keys
-      chmod 0644 ${stateDir}/ssh/authorized_keys
       install -d -m 0750 -o root -g roam ${runDir}
     ''
     + prepareExtra
@@ -192,8 +189,8 @@ in
           openssh.authorizedKeys.keys = authorizedKeys;
         };
         security.sudo.enable = false;
-        # No root login and no password anywhere: pi signs in only with Pi's key, from the shared
-        # authorized_keys file, which NixOS doesn't see.
+        # No root login and no password anywhere: pi signs in only with the profile's
+        # authorizedKeys.
         users.allowNoPasswordLogin = true;
 
         services.openssh = {
@@ -205,10 +202,7 @@ in
             }
           ];
           authorizedKeysInHomedir = false;
-          authorizedKeysFiles = lib.mkForce (
-            [ "/etc/ssh/roam/authorized_keys" ]
-            ++ lib.optional (authorizedKeys != [ ]) "/etc/ssh/authorized_keys.d/%u"
-          );
+          authorizedKeysFiles = lib.mkForce [ "/etc/ssh/authorized_keys.d/%u" ];
           settings = {
             PasswordAuthentication = false;
             KbdInteractiveAuthentication = false;

@@ -5,6 +5,10 @@
 import ./vm.nix {
   name = "roam-ha";
   net = 1;
+  # "Pi's key" of the folder's SSH host: the private half is in Roam's vault.
+  authorizedKeys = [
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFcmo9aJ+wf3e8GhxHrXbdbgeDalAg2mPbKjYZGOJ7f4 pi-roam-ssh"
+  ];
   githubRepos = [ "home-assistant-config" ];
   lan = [
     {
@@ -17,7 +21,7 @@ import ./vm.nix {
   ];
 
   # The folder's InfluxDB connection (read-only token) from roam's home.
-  prepareDescription = "Host key, Pi's key file and influx.env for VM roam-ha";
+  prepareDescription = "Host key and influx.env for VM roam-ha";
   prepareExtra = ''
     if [ -f /var/lib/pi-roam/.config/house/influx.env ]; then
       install -m 0640 -o root -g roam /var/lib/pi-roam/.config/house/influx.env /run/roam-ha/influx.env
