@@ -1,0 +1,118 @@
+name: App bump
+
+# Merging an app's PR (archive-browser) is its deploy approval: this workflow bumps the app's flake
+# input and merges the bump itself, so an app change needs one merge, not two (hosts/nas/AUTO-DEPLOY.md
+# § App bumps). Every 10 minutes, per app (logic: ../scripts/app-bump.sh):
+#   1. the newest commit of the app's main, once the app's CI on it is green
+#   2. every new commit on that main came from a PR that an admin of the app merged
+#   3. `nix flake update <input>` changes nothing in flake.lock but that input's own entries
+#   4. the NAS builds with it (into FlakeHub Cache, so main's NAS run only downloads it)
+# then it pushes bump/<input>, opens or updates that PR, labels it deploy:asap (every app bump goes
+# asap; deploy-request trusts this App's label) and merges it. If 2 fails, the PR waits for a review.
+#
+# The merge passes the review rule because this workflow's GitHub App (ZX Auto Bump) is a bypass actor
+# of the main ruleset, for pull requests only. Its key is a secret of the environment `app-bump`,
+# which only main may use, and the job runs only on main. It never runs code from a PR or a branch:
+# it builds main plus its own flake.lock change. Actions are pinned to commits.
+#
+# This repository is public and archive-browser is private: nothing here prints upstream PR titles or
+# commit messages.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check, lock and build, but push and merge nothing
+        type: boolean
+        default: false
+
+concurrency:
+  group: app-bump
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  bump:
+    # Needs the App (repository variable BUMP_APP_CLIENT_ID). The schedule also needs the repository
+    # variable APP_BUMP=on: unset it to pause bumps; a manual run works either way.
+    if: >-
+      github.ref == 'refs/heads/main' && vars.BUMP_APP_CLIENT_ID != '' &&
+      (github.event_name == 'workflow_dispatch' || vars.APP_BUMP == 'on')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: app-bump
+      deployment: false # the NAS deployer reads deployments; a bump run is none
+    permissions:
+      contents: read
+      id-token: write # FlakeHub Cache
+    strategy:
+      max-parallel: 1 # bumps of different apps touch the same flake.lock
+      fail-fast: false
+      matrix:
+        include:
+          - input: archive-browser
+            repo: archive-browser
+    env:
+      INPUT: ${{ matrix.input }}
+      APP_REPO: ${{ github.repository_owner }}/${{ matrix.repo }}
+      REPO: ${{ github.repository }}
+      STATE: /tmp/app-bump
+      DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+    steps:
+      - name: Token for this repository
+        id: here
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BUMP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BUMP_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Read-only token for the app's repository
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BUMP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BUMP_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ matrix.repo }}
+          permission-contents: read
+          permission-pull-requests: read
+          permission-checks: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.here.outputs.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: bash .github/scripts/app-bump.sh plan
+      # archive-browser is a private flake input (git+ssh), read with its read-only deploy key.
+      - if: steps.plan.outputs.todo == 'true'
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.ARCHIVE_BROWSER_DEPLOY_KEY }}
+      - if: steps.plan.outputs.todo == 'true'
+        uses: DeterminateSystems/determinate-nix-action@16f94ba7aae399b9f9077c254b6719ec6de7e3e3 # v3.24.2
+      - if: steps.plan.outputs.todo == 'true'
+        uses: DeterminateSystems/flakehub-cache-action@f00fba8dc0949d63cbbb7d33da7912417d588d75 # v3.24.2
+      - name: Lock
+        if: steps.plan.outputs.todo == 'true'
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: bash .github/scripts/app-bump.sh lock
+      - name: Build nixosConfigurations.nas
+        if: steps.plan.outputs.todo == 'true'
+        run: nix build -L --no-link .#nixosConfigurations.nas.config.system.build.toplevel
+      - name: Publish
+        if: steps.plan.outputs.todo == 'true'
+        env:
+          GH_TOKEN: ${{ steps.here.outputs.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          BOT_LOGIN: ${{ steps.here.outputs.app-slug }}[bot]
+        run: bash .github/scripts/app-bump.sh publish

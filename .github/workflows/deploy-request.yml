@@ -6,7 +6,8 @@ name: Deploy request
 #   asap     as soon as what this change interrupts is idle: the label `deploy:asap` on the PR when
 #            it is merged, or a comment `/deploy asap` on the merged PR
 #   now      only hard locks wait: a comment `/deploy now` on the merged PR
-# Labels and comments count only when a repository admin made them; agents suggest a lane in the PR
+# Labels and comments count only when a repository admin made them (and the label also when the
+# app-bump App set it: app bumps always go asap, ./app-bump.yml); agents suggest a lane in the PR
 # description instead. Merging is the approval; the lane changes when a host applies the newest
 # release of main, never what it applies (hosts/nas/AUTO-DEPLOY.md).
 #
@@ -41,3 +42,5 @@ jobs:
       # Once PRs are labelled per affected host (host:nas, ...), add `target_label_prefix: "host:"`
       # and the other hosts with a deployer.
       targets: nas
+      # The app-bump App labels its own bumps deploy:asap (./app-bump.yml).
+      trusted_labelers: zx-auto-bump[bot]

@@ -8,6 +8,7 @@ name: Deploy request (reusable)
 #
 #   push of a merged PR, no marker      window
 #   push of a merged PR with the label  asap, if the last one to add `deploy:asap` is a repository admin
+#                                       or one of trusted_labelers (the app-bump App)
 #   push without a PR                   window, if the pusher is an admin (only admins bypass the
 #                                       PR rule); with target_label_prefix, every target
 #   comment `/deploy asap|now`          asap or now, if the commenter is an admin; merged PRs only
@@ -36,6 +37,12 @@ on:
         description: The label that asks for the asap lane.
         type: string
         default: deploy:asap
+      trusted_labelers:
+        description: >-
+          Accounts besides admins whose asap label counts (space-separated), e.g. the bot of a GitHub
+          App that merges its own PRs.
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -56,6 +63,7 @@ jobs:
           TARGETS: ${{ inputs.targets }}
           LABEL_PREFIX: ${{ inputs.target_label_prefix }}
           ASAP_LABEL: ${{ inputs.asap_label }}
+          TRUSTED_LABELERS: ${{ inputs.trusted_labelers }}
         run: |
           set -euo pipefail
           event=$GITHUB_EVENT_PATH
@@ -84,13 +92,13 @@ jobs:
                 number=$(jq -r .number <<< "$pr")
                 labels=$(jq -c '[.labels[].name]' <<< "$pr")
                 if jq -e --arg l "$ASAP_LABEL" 'index($l) != null' <<< "$labels" > /dev/null; then
-                  # Merged with the label on: it counts if the last one to add it is an admin.
+                  # Merged with the label on: it counts if the last one to add it is an admin (or trusted).
                   actor=$(api --paginate "repos/$REPO/issues/$number/events" \
                     --jq '.[] | select(.event == "labeled" and .label.name == env.ASAP_LABEL) | .actor.login' | tail -n 1)
-                  if [ -n "$actor" ] && is_admin "$actor"; then
+                  if [ -n "$actor" ] && { is_admin "$actor" || [[ " $TRUSTED_LABELERS " == *" $actor "* ]]; }; then
                     lane=asap
                   else
-                    echo "$ASAP_LABEL was added by ${actor:-nobody known}, no admin: window"
+                    echo "$ASAP_LABEL was added by ${actor:-nobody known}, no admin and not trusted: window"
                   fi
                 fi
               else
