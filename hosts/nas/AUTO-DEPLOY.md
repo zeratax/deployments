@@ -110,7 +110,7 @@ with the next one.
 | CI build of `nixosConfigurations.nas`, pushed to FlakeHub Cache | `.github/workflows/nas.yml`, job `build` | runs on pushes to `main` |
 | Private FlakeHub release with resolved store paths | same workflow, job `publish` | every push to `main`, after `build` passed |
 | Deployment requests with a lane | `.github/workflows/deploy-request.yml`, calling `deploy-request-reusable.yml` | on pushes to `main` (reading the merged PR's `deploy:asap` label) and `/deploy` comments |
-| Deployer | `auto-deploy.nix` + `auto-deploy.sh`, `nas.autoDeploy`; token: `auto-deploy-github.nix` | on, `action = "dry-activate"` |
+| Deployer | `auto-deploy.nix` + `auto-deploy.sh`, `nas.autoDeploy`; token: `auto-deploy-github.nix` | on, `action = "switch"` |
 | VM test | `tests/auto-deploy.nix` (`checks.x86_64-linux.auto-deploy`) | lanes, holds, statuses and real switches against stand-ins for GitHub and FlakeHub |
 
 The request workflow is written to move to a shared repository as a reusable workflow; every repo
@@ -193,6 +193,9 @@ passes a hard lock or a refused release. The deployer counts only requests creat
 repository admins.
 
 ## Rollout
+
+Steps 1–3 are done (2026-12-26). Step 4 is the pull request that sets `action = "switch"`. Until a host
+runs that, its deployer stays a dry run, so it cannot switch itself to it: that one switch is by hand.
 
 1. Burn-in finalized (`nas-cutover-first-boot --finalize`).
 2. This setup merged to `main` by a pull request, CI green, a first release published from `main`.
