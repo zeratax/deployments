@@ -56,7 +56,7 @@ let
     '';
   };
 
-  # roam-vms.nix: roam-idle in the VM reports "busy: ..." when pi's processes change and "idle N min:
+  # roam/vm.nix: roam-idle in the VM reports "busy: ..." when pi's processes change and "idle N min:
   # page cache dropped" after 5 idle minutes; the VM's console is its unit's journal on the NAS.
   vmCheck =
     name:
@@ -347,7 +347,7 @@ in
               "microvm-tap-interfaces@${vm}.service"
               "microvm-macvtap-interfaces@${vm}.service"
               "microvm-pci-devices@${vm}.service"
-              "${vm}-ssh.service" # roam-vms.nix: the proxy Roam's connection goes through
+              "${vm}-ssh.service" # roam/vm.nix: the proxy Roam's connection goes through
             ];
             command = lib.getExe (vmCheck vm);
           }

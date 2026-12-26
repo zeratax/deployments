@@ -75,7 +75,7 @@ itself so it can check the exact path it is about to activate and roll back.
 | Check | In use when | Interrupted by a restart or stop of | Lanes |
 |---|---|---|---|
 | a Roam agent run | a row of `"pi.sessions.store:pi.sessions.conversations"` in Roam's `store.sqlite` (read with `sqlite3 -readonly`) whose `run` is not `{"kind":"idle"}` | `pi-roam.service` | window, asap |
-| VM `<name>` in use | `microvm@<name>` runs and the last report of its `roam-idle` (`roam-vms.nix`, in the unit's journal) is a "busy:" line, or there is none yet; idle after 5 quiet minutes | `microvm@`, `microvm-virtiofsd@`, `microvm-tap-interfaces@`, `microvm-macvtap-interfaces@`, `microvm-pci-devices@<name>`, `<name>-ssh.service` | window, asap |
+| VM `<name>` in use | `microvm@<name>` runs and the last report of its `roam-idle` (`roam/vm.nix`, in the unit's journal) is a "busy:" line, or there is none yet; idle after 5 quiet minutes | `microvm@`, `microvm-virtiofsd@`, `microvm-tap-interfaces@`, `microvm-macvtap-interfaces@`, `microvm-pci-devices@<name>`, `<name>-ssh.service` | window, asap |
 | archive-browser's nightly jobs | `archive-enrich` (stopped after 95 min), `archive-watch` or `archive-embed` (no time limit) runs | `archive-browser.service` and those three | window, asap |
 | an interactive SSH login | a user session on a pseudo-terminal that logind does not count as idle (input within 30 min) | (any) | window only |
 

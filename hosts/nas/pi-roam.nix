@@ -10,9 +10,12 @@
 #   atlas/            the Obsidian vault, read-write (pi-roam-vault.nix); folder VMs get parts of it
 #   homeassistant/    the Home Assistant project's folder: what runs on the box (pi-roam-ha-live);
 #                     changes in changes/<slug>, one jj workspace per pull request
+#   archive-browser/  the Archive Browser project's folder: a clone of its repository, worked on in
+#                     its VM (roam/archive-browser.nix)
 #   plugins/<name>/   our own plugins, one repository each, installed as folder sources
 #   .config/pi/       the agents' AGENTS.md and mcp.json (Roam's); .config/house/influx.env (HA folder)
 #   .local/share/pi/  Roam's data: store, sign-ins, and the scratch folder Roam makes per session
+#   .ssh/             one key per folder VM whose profile names it (roam/*.nix, authorizedKeys)
 #   caches            .cache, .npm and the like
 # Sessions work in their scratch folder or a project's folder, never elsewhere in ~ (AGENTS.md says
 # so). Anything else found here is a leftover: list it, don't keep it (vault AGENTS/CONTEXT.md).
@@ -234,6 +237,7 @@ in
   # store: agents can't edit them in place).
   systemd.tmpfiles.rules = [
     "d ${home}/plugins 0700 roam roam -"
+    "d ${home}/archive-browser 0700 roam roam -"
     "d ${home}/.config 0700 roam roam -"
     "d ${home}/.config/house 0700 roam roam -"
     "d ${home}/.config/git 0700 roam roam -"
