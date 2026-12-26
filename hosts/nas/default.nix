@@ -29,6 +29,7 @@
     ./pi-roam-vault.nix # the atlas vault for Pi Roam (idmapped mount: ~/atlas, read-write)
     ./pi-roam.nix # Pi Roam, native (roam.abdinghoff.org -> 127.0.0.1:8801, user roam)
     ./roam-vms.nix # VMs Pi Roam's folders work in (microvm.nix; one file each in roam/)
+    ./security-watch-scan.nix # a security scan when the Security Watch folder's VM asks for one
     ./home-briefing-sync.nix # merged home-briefing PRs into the live checkout
     ./immich.nix # native Immich (IMMICH-CUTOVER.md)
     ./paperless.nix # native Paperless (PAPERLESS-CUTOVER.md)
