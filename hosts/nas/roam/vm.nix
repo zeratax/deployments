@@ -7,7 +7,7 @@
   mem ? 2560, # MB; never exactly 2048, QEMU hangs there
   storeOverlaySize ? 8192, # MB, sparse: what Nix fetches and builds in the VM
   cacheSize ? 4096, # MB, sparse: ~/.cache
-  githubRepos, # zeratax/<repo>: contents and pull requests, write; CI results, read
+  githubRepos ? [ ], # zeratax/<repo>: contents and pull requests, write; CI results, read; none: no token
   lan ? [ ], # [ { host = "192.168.…"; ports = [ … ]; } ], TCP; the rest of the LAN is closed
   authorizedKeys, # public keys that sign in as pi, Roam's SSH host for this folder
   shares, # the folder and its notes, from `{ roamHome, vault }`
@@ -55,6 +55,8 @@ let
   dropCacheMinutes = 5; # idle minutes before the VM gives its page cache back
   uid = 1120; # roam's (pi-roam.nix)
 
+  # Without repositories no token at all: a request that names none could get every repository.
+  hasRepos = githubRepos != [ ];
   tokenRequest = builtins.toJSON {
     repositories = githubRepos;
     permissions = {
@@ -334,7 +336,7 @@ in
   };
 
   # The VM's own GitHub token, for its repositories only.
-  systemd.services."${name}-github-token" = {
+  systemd.services."${name}-github-token" = lib.mkIf hasRepos {
     description = "GitHub App token for VM ${name} (${lib.concatStringsSep ", " githubRepos} only)";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
@@ -365,7 +367,7 @@ in
       SystemCallArchitectures = "native";
     };
   };
-  systemd.timers."${name}-github-token" = {
+  systemd.timers."${name}-github-token" = lib.mkIf hasRepos {
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "1min";
@@ -390,8 +392,8 @@ in
   systemd.services."microvm-virtiofsd@${name}".unitConfig.RequiresMountsFor = [ vault ];
 
   systemd.services."microvm@${name}" = {
-    wants = [ "${name}-github-token.service" ];
-    after = [ "${name}-github-token.service" ];
+    wants = lib.optional hasRepos "${name}-github-token.service";
+    after = lib.optional hasRepos "${name}-github-token.service";
     # The template restarts always; here a poweroff (idle) is the VM's own decision.
     serviceConfig.Restart = "on-failure";
   };

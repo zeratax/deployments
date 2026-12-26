@@ -12,6 +12,8 @@
 #                     changes in changes/<slug>, one jj workspace per pull request
 #   archive-browser/  the Archive Browser project's folder: a clone of its repository, worked on in
 #                     its VM (roam/archive-browser.nix)
+#   arr-stack/        the Arr Stack project's folder, no repository; worked on in its VM
+#                     (roam/arr-stack.nix)
 #   security-watch/   the Security Watch project's folder: a clone of its repository, worked on in its
 #                     VM (roam/security-watch.nix)
 #   plugins/<name>/   our own plugins, one repository each, installed as folder sources
@@ -241,6 +243,7 @@ in
   systemd.tmpfiles.rules = [
     "d ${home}/plugins 0700 roam roam -"
     "d ${home}/archive-browser 0700 roam roam -"
+    "d ${home}/arr-stack 0700 roam roam -"
     "d ${home}/security-watch 0700 roam roam -"
     "d ${home}/.config 0700 roam roam -"
     "d ${home}/.config/house 0700 roam roam -"
