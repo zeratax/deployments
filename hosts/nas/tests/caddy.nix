@@ -40,6 +40,7 @@ let
             d = {"port": self.server.server_address[1], "path": self.path,
                  "host": self.headers.get("Host"), "xff": self.headers.get("X-Forwarded-For"),
                  "xfp": self.headers.get("X-Forwarded-Proto"), "xfh": self.headers.get("X-Forwarded-Host"),
+                 "cookie": self.headers.get("Cookie"),
                  "ce": self.headers.get("Content-Encoding"), "peer": self.client_address[0]}
             d.update(extra)
             return d

@@ -42,6 +42,8 @@
     ./crowdsec.nix
     ./sso.nix # LLDAP + Authelia: auth.abdinghoff.org (one account per person)
     ./sso-immich.nix
+    ./dashboard.nix # nas.internal.abdinghoff.org: health, restarts, traffic map (LAN and tailnet)
+    ./dashboard-services.nix # what it lists and may restart
     ./sso-paperless.nix
     ./cutover.nix # ownership list, first-boot units and helper (installer RUNBOOK)
     ./auto-deploy.nix # pull deploys from FlakeHub (AUTO-DEPLOY.md)

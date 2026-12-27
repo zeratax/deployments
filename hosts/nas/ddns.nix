@@ -6,7 +6,8 @@
 # 2026-09-10 and poisoned the records), the IPv6 is lan0's global `::155` (network.nix pins the
 # token). Each listed A/AAAA rrset that differs is set through the Hetzner Cloud DNS API
 # (POST .../actions/set_records), then read back: unlike the container, a refused or protected
-# update counts as a failure. Records must already exist (create new names in the zone first).
+# update counts as a failure. Those records must already exist (create new names in the zone first);
+# the `fixed` ones, LAN names with an address that doesn't change, are created when missing.
 #
 # Tokens: the acme ones (caddy.nix, one project-scoped Hetzner Cloud token per zone), read via
 # LoadCredential. Alerts: one push when a problem starts, one when it clears (state in
@@ -38,6 +39,8 @@ let
         "roam"
         "auth"
       ];
+      # Names for the LAN: they always point at this address, and are created when missing.
+      fixed."nas.internal" = "192.168.178.161";
     };
   };
 
@@ -45,6 +48,19 @@ let
   zoneArgs = lib.mapAttrsToList (
     zone: z: lib.escapeShellArg (lib.concatStringsSep " " ([ zone z.credential ] ++ z.records))
   ) zones;
+  # The same with name=address, after a "--".
+  fixedArgs = lib.mapAttrsToList (
+    zone: z:
+    lib.escapeShellArg (
+      lib.concatStringsSep " " (
+        [
+          zone
+          z.credential
+        ]
+        ++ lib.mapAttrsToList (n: ip: "${n}=${ip}") z.fixed
+      )
+    )
+  ) (lib.filterAttrs (_: z: z ? fixed) zones);
 
   ddns = pkgs.writeShellApplication {
     name = "nas-ddns";
@@ -96,10 +112,35 @@ let
         [ "$have" = "$want" ] || problems+=("$name.$zone $type: still $have after the update")
       }
 
+      # ensure <zone> <token> <name> <IPv4>: sync, for a record that may not exist yet
+      ensure() {
+        local zone=$1 token=$2 name=$3 want=$4 code
+        code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+          "$api/zones/$zone/rrsets/$name/A") || code=000
+        if [ "$code" != 404 ]; then
+          sync "$zone" "$token" "$name" A "$want"
+        elif curl -fsS -m 20 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+          -d "$(jq -cn --arg n "$name" --arg v "$want" '{name: $n, type: "A", ttl: 3600, records: [{value: $v}]}')" \
+          "$api/zones/$zone/rrsets" >/dev/null; then
+          echo "$name.$zone A: created, $want"
+        else
+          problems+=("$name.$zone A: could not be created")
+        fi
+      }
+
+      fixed=""
       for arg in "$@"; do
+        if [ "$arg" = -- ]; then
+          fixed=1
+          continue
+        fi
         read -r zone cred names <<<"$arg"
         token=$(cat "$CREDENTIALS_DIRECTORY/$cred")
         for name in $names; do
+          if [ -n "$fixed" ]; then
+            ensure "$zone" "$token" "''${name%%=*}" "''${name#*=}"
+            continue
+          fi
           [ -n "$v4" ] && sync "$zone" "$token" "$name" A "$v4"
           [ -n "$v6" ] && sync "$zone" "$token" "$name" AAAA "$v6"
         done
@@ -128,7 +169,7 @@ in
     wants = [ "network-online.target" ];
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = "${lib.getExe ddns} ${lib.concatStringsSep " " zoneArgs}";
+      ExecStart = "${lib.getExe ddns} ${lib.concatStringsSep " " (zoneArgs ++ [ "--" ] ++ fixedArgs)}";
       StateDirectory = "ddns";
       LoadCredential = lib.mapAttrsToList (
         _: z: "${z.credential}:${config.sops.secrets.${z.credential}.path}"

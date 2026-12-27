@@ -12,7 +12,7 @@ SITES = {
     "dav.abdinghoff.org": 5232,
     "auth.abdinghoff.org": 9091,
 }
-ALL = list(SITES) + ["smart.abdinghoff.org"]
+ALL = list(SITES) + ["smart.abdinghoff.org", "nas.internal.abdinghoff.org"]
 GATE = "/var/lib/caddy-edge/enabled.caddyfile"
 ROOT = "/tmp/pebble-root.pem"
 
@@ -167,6 +167,22 @@ with subtest("Home Assistant: 443 -> HA over plain HTTP on 8123 (LAN), Host kept
         "-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' "
         "-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://smart.abdinghoff.org/api/websocket")[1]
     assert "101" in ws.splitlines()[0] and "X-Echo-Port: 8123" in ws, ws
+
+with subtest("the login's cookie: only the login gets it, no app behind another name"):
+    for h in SITES:
+        for sent, passed in (("authelia_session=x", ""), ("a=1; authelia_session=x; b=2", "a=1; b=2"), ("authelia_session=x; b=2", "b=2"), ("a=1", "a=1")):
+            got = json.loads(wan(f"-H 'Cookie: {sent}' https://{h}/", h))["cookie"]
+            assert got == (sent if h == "auth.abdinghoff.org" else passed), (h, sent, got)
+    for port in (443, 8123):
+        got = acme.succeed(f"curl -sS --max-time 10 --cacert {ROOT} --resolve smart.abdinghoff.org:{port}:{nas_ip} -H 'Cookie: authelia_session=x' https://smart.abdinghoff.org:{port}/")
+        assert json.loads(got)["cookie"] == "", got
+
+with subtest("the dashboard's name: 403 for the internet, the login and then its socket for the LAN"):
+    h = "nas.internal.abdinghoff.org"
+    assert wan(f"-o /dev/null -w '%{{http_code}}' https://{h}/", h) == "403"
+    # The stand-in for Authelia lets everyone in; the page itself isn't here, only in ./dashboard.nix.
+    out = ha.succeed(f"curl -sk --max-time 10 --interface 192.168.178.50 --resolve {h}:443:192.168.178.161 -o /dev/null -w '%{{http_code}}' https://{h}/")
+    assert out == "502", out
 
 with subtest("zellij :8083: LAN, tailnet and loopback only (403 for the internet)"):
     code = acme.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' http://{nas_ip}:8083/")
