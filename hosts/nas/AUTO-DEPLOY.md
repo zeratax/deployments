@@ -25,7 +25,8 @@ build) it takes the newest commit of the app's `main` and bumps to it if:
 
 1. the app's CI on that commit is green (while it runs, the bump waits; a red one is skipped);
 2. every new commit on the app's `main` since the locked one came from a PR that an admin of the app
-   merged (first-parent history, so merge, squash and rebase merges all count);
+   merged, or whose merged commit one approved: with auto-merge GitHub names the agent that turned it
+   on as the merger (first-parent history, so merge, squash and rebase merges all count);
 3. `nix flake update <input>` changes nothing in `flake.lock` but that input's own entries (the graphs
    are compared from the root, so renumbered node names don't matter);
 4. the NAS builds with it (the closure goes to FlakeHub Cache, so the publish on `main` only
@@ -35,7 +36,8 @@ Then it pushes `bump/<input>`, opens or updates that PR and merges it. The bump 
 upstream PRs, by the same label rules as here (below): `asap` by default, `window` if one of them is
 labelled `deploy:window`, `now` if an admin of the app labelled one `deploy:now`. It carries that label,
 which deploy-request trusts from this App. If check 2 fails, the PR stays open for a review instead. Its
-text names the upstream PRs by number only: this repository is public, archive-browser is private.
+text names the upstream PRs by number only: this repository is public, archive-browser is private. A
+bump PR that `main` has overtaken (someone pushed the bump by hand) is closed by the next run.
 
 ## Lanes
 
