@@ -23,6 +23,7 @@
 # that was running.
 {
   config,
+  options,
   lib,
   pkgs,
   ...
@@ -54,6 +55,21 @@ let
         0) exit 0 ;;
         *) echo "$runs running"; exit 1 ;;
       esac
+    '';
+  };
+
+  jellyfinStreams = pkgs.writeShellApplication {
+    name = "nas-in-use-jellyfin-streams";
+    runtimeInputs = [ config.systemd.package ];
+    text = ''
+      systemctl is-active --quiet jellyfin.service || exit 0
+      if ! n=$(${lib.getExe config.nas.jellyfin.streams}); then
+        echo "cannot ask Jellyfin"
+        exit 2
+      fi
+      [ "$n" = 0 ] && exit 0
+      echo "$n running"
+      exit 1
     '';
   };
 
@@ -300,8 +316,7 @@ in
       # None. Immich and Paperless dump their database before a new version migrates it (immich-prepare,
       # paperless-prepare); a postgres major fails the build (assertions in immich.nix and
       # paperless.nix), a minor needs no dump; docker.service is not restarted by a switch (docker.nix),
-      # a new version starts with the next boot. Jellyfin still runs in a container, whose image no
-      # deploy touches; its native module has to bring a dump of its own.
+      # a new version starts with the next boot. Jellyfin copies its database too (jellyfin-prepare).
       default = [ ];
       description = "Closure names (as `nix store diff-closures` prints them) whose change makes a release need a person: refused in every lane.";
     };
@@ -343,6 +358,11 @@ in
             "archive-embed.service"
           ];
           command = lib.getExe archiveJobs;
+        };
+        jellyfin-streams = lib.mkIf (options.nas ? jellyfin) {
+          description = "someone watching on Jellyfin";
+          units = [ "jellyfin.service" ];
+          command = lib.getExe jellyfinStreams;
         };
         logins = {
           description = "an interactive SSH login";

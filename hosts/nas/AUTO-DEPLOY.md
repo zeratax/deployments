@@ -79,8 +79,9 @@ bump PR that `main` has overtaken (someone pushed the bump by hand) is closed by
    system (merge it) or an admin comments `/deploy now` after it was activated.
 6. **Substitute only** (`max-jobs 0`): nothing is built or evaluated on the NAS.
 7. **Refuses** a release that changes a package in `statefulPackages` (from `nix store diff-closures`):
-   for apps whose database migrates one way with nothing dumping it first. None today. Immich and
-   Paperless dump their database before a new version starts. A PostgreSQL major already fails the build. It
+   for apps whose database migrates one way with nothing dumping it first. None today. Immich,
+   Jellyfin and Paperless dump their database before a new version starts (Jellyfin joins
+   `migratingPackages` once `jellyfin-cutover` has run). A PostgreSQL major already fails the build. It
    stays refused until a newer release comes along. The compose stacks under `/volume2/docker` are not part of the
    system closure, so no deploy changes their images.
 8. **What it interrupts:** `switch-to-configuration dry-activate` lists the units a switch would
@@ -106,11 +107,11 @@ itself so it can check the exact path it is about to activate and roll back.
 | a Roam agent run | a row of `"pi.sessions.store:pi.sessions.conversations"` in Roam's `store.sqlite` (read with `sqlite3 -readonly`) whose `run` is not `{"kind":"idle"}` | `pi-roam.service` | window, asap |
 | VM `<name>` in use | `microvm@<name>` runs and the last report of its `roam-idle` (`roam/vm.nix`, in the unit's journal) is a "busy:" line, or there is none yet; idle after 5 quiet minutes | `microvm@`, `microvm-virtiofsd@`, `microvm-tap-interfaces@`, `microvm-macvtap-interfaces@`, `microvm-pci-devices@<name>`, `<name>-ssh.service` | window, asap |
 | archive-browser's nightly jobs | `archive-enrich` (stopped after 95 min), `archive-watch` or `archive-embed` (no time limit) runs | `archive-browser.service` and those three | window, asap |
+| someone watching on Jellyfin | `/Sessions` lists a session that plays something | `jellyfin.service` | window, asap |
 | an interactive SSH login | a user session on a pseudo-terminal that logind does not count as idle (input within 30 min) | (any) | window only |
 
-A check that fails (an unreadable store, say) counts as in use: the deploy waits and says so. Jellyfin
-streams need no check while Jellyfin runs in a container: a switch doesn't restart docker's daemon
-(`docker.nix`). Everything else restarts freely. More checks: `nas.autoDeploy.inUse.<name> = { description; units; windowOnly;
+A check that fails (an unreadable store, say) counts as in use: the deploy waits and says so. Docker
+needs no check: a switch doesn't restart its daemon (`docker.nix`). Everything else restarts freely. More checks: `nas.autoDeploy.inUse.<name> = { description; units; windowOnly;
 command; }` (`command` exits 0 when idle, 1 when in use).
 
 `asap` waits only for checks whose units the release restarts or stops. If it waits longer than 30

@@ -37,6 +37,9 @@
 /volume1/Media/Photos/thumbs
 /volume1/Media/Photos/encoded-video
 /volume2/docker/jellyfin/config/data/trickplay
+/volume2/docker/jellyfin-native/config/data/trickplay
+/volume2/docker/jellyfin-native/cache
+/volume2/docker/jellyfin-native/undone-*
 
 # Pi Roam sees the atlas vault through an idmapped mount (pi-roam-vault.nix); the vault itself is
 # backed up once, inside the home above.
