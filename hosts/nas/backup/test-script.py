@@ -396,12 +396,21 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
     machine.succeed(f"grep -q 'done: backup=0 forget=0 check=0 unverified=0d' {LOG}")
 
 with subtest("second run: found its parents although the hostname is not NAS"):
+    # From here on Jellyfin is the native one (../jellyfin.nix): its database is the one to dump.
+    native = "/volume2/docker/jellyfin-native"
+    machine.succeed(
+        f"mkdir -p {native}/config/data && cp /volume2/docker/jellyfin/config/data/playback_reporting.db {native}/config/data/",
+        f"python3 -c \"import sqlite3; d = sqlite3.connect('{native}/config/data/jellyfin.db'); d.execute('create table t (name text)'); d.execute('insert into t values (?)', ('native',)); d.commit()\"",
+        f"touch {native}/.native",
+    )
     machine.succeed("systemctl start " + UNIT)
     # restic says it in the log (forget also keeps the oldest snapshot of each bucket, so the
     # repo itself is no good witness here)
     out = machine.succeed(f"grep -c 'using parent snapshot' {LOG}")
     assert int(out) == 2, out
     assert int(machine.succeed(f"grep -c 'no parent snapshot found' {LOG}")) == 2
+    got = json.loads(machine.succeed("python3 /tmp/check-dumps.py jellyfin"))
+    assert got["jellyfin"][2] == "native", got
 
 with subtest("the Storage Box, holding what UGOS left there"):
     # the box: a key pair, an authorized user (sshd on :23, see test.nix) and an initialized repo

@@ -134,12 +134,15 @@ dump_cmd firefly docker exec firefly-db-1 sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exe
 # SQLite databases, as <name>.db next to the SQL dumps. The live files in /volume2/docker are in
 # the main set too, but a copy of a database in use (and its -wal) can be torn: restore from these.
 # patreon-dl's DB is on /volume1/Archive/stuff, which is in no set, so its dump is its only backup.
+# Jellyfin: the native one's state once jellyfin-cutover has moved it, the container's until then.
+JELLYFIN=/volume2/docker/jellyfin/config/data
+if [ -e /volume2/docker/jellyfin-native/.native ]; then JELLYFIN=/volume2/docker/jellyfin-native/config/data; fi
 SQLITE_DBS=(
   archive-browser=/volume2/docker/archive-browser/archive.db
   archiver=/volume2/docker/archive-browser/archiver.db
   patreon-dl=/volume1/Archive/stuff/patreon/.patreon-dl/db.sqlite
-  jellyfin=/volume2/docker/jellyfin/config/data/jellyfin.db
-  jellyfin-playback-reporting=/volume2/docker/jellyfin/config/data/playback_reporting.db
+  "jellyfin=$JELLYFIN/jellyfin.db"
+  "jellyfin-playback-reporting=$JELLYFIN/playback_reporting.db"
   sonarr=/volume2/docker/arr-stack/sonarr/sonarr.db
   radarr=/volume2/docker/arr-stack/radarr/radarr.db
   prowlarr=/volume2/docker/arr-stack/prowlarr/prowlarr.db

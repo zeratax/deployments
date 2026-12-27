@@ -124,23 +124,24 @@ with subtest("media-encoder refuses to start while the pools are empty directori
     out = uf("systemctl --user start media-encoder.service 2>&1")
     assert "assertion failed" in out.lower(), out
 
-with subtest("media-encoder: node + docker CLI on PATH, its environment, pools mounted"):
+with subtest("media-encoder: Jellyfin's ffmpeg instead of `docker exec`, its environment, pools mounted"):
     machine.succeed("mount -t tmpfs -o uid=1000 tmpfs /volume1 && mount -t tmpfs -o uid=1000 tmpfs /volume2")
     put(
         "/volume2/docker/media-encoder/src/server.mjs",
         """
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-const docker = execFileSync('docker', ['--version']).toString().trim();
+const e = process.env;
+const out = execFileSync(e.ME_DOCKER, ['exec', '-i', 'jellyfin', e.ME_FFMPEG, '-version']).toString().split(' ').slice(0, 2).join(' ');
 http.createServer((req, res) => {
-  res.end(`ok ${docker} port=${process.env.ME_PORT} dockerhost=${process.env.DOCKER_HOST}`);
+  res.end(`ok ${out} port=${e.ME_PORT} media=${e.ME_MEDIA_CONTAINER_ROOT}`);
 }).listen(Number(process.env.ME_PORT), '0.0.0.0');
 """,
     )
     u("systemctl --user reset-failed; systemctl --user start media-encoder.service")
     machine.wait_for_open_port(7788)
     body = machine.succeed("curl -s http://localhost:7788/")
-    assert body == "ok fake-docker 1 port=7788 dockerhost=unix:///var/run/docker.sock", body
+    assert body == "ok ffmpeg version port=7788 media=/volume1/Media", body
 
 with subtest("atlas-sync: ob found in ~/.npm-global/bin, watchdog restarts it only when silent"):
     put(

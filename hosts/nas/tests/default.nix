@@ -26,6 +26,8 @@
   archive-browser = import ./archive-browser.nix { inherit pkgs inputs; };
   # Immich native (STAGE-B row 10): module, /data bind, hold-back stamp, postgres 18 + VectorChord.
   immich = import ./immich.nix { inherit pkgs inputs; };
+  # Jellyfin native (STAGE-B row 9): the whole move from a root Jellyfin, back, and an upgrade's dump.
+  jellyfin = import ./jellyfin.nix { inherit pkgs inputs; };
   # Paperless native (STAGE-B row 11): module, hold-back stamp, prepare refusals, OCR, Tika +
   # Gotenberg, the scanner over SMB into consume, SMB's view of media.
   paperless = import ./paperless.nix { inherit pkgs inputs; };

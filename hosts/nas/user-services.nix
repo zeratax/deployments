@@ -370,14 +370,15 @@ in
         after = net;
         wants = net;
         wantedBy = [ "default.target" ];
-        # docker: it execs ffmpeg inside the jellyfin container (VAAPI); jonaa is in the docker group.
-        path = [
-          pkgs.nodejs_22
-          docker
-        ];
+        path = [ pkgs.nodejs_22 ];
+        # It runs `docker exec -i jellyfin ffmpeg ...` by default. The stand-in drops the first three
+        # arguments and runs Jellyfin's ffmpeg here (jonaa may use the iGPU), on the host's paths.
         environment = {
           ME_PORT = "7788";
-          DOCKER_HOST = "unix:///var/run/docker.sock";
+          ME_DOCKER = "${pkgs.writeShellScript "no-docker-exec" ''shift 3; exec "$@"''}";
+          ME_FFMPEG = "${pkgs.jellyfin-ffmpeg}/bin/ffmpeg";
+          ME_FFPROBE = "${pkgs.jellyfin-ffmpeg}/bin/ffprobe";
+          ME_MEDIA_CONTAINER_ROOT = "/volume1/Media";
         };
         # Reads /volume1/Media, writes /volume1/Media/encodes, source lives on /volume2.
         unitConfig = pools;
