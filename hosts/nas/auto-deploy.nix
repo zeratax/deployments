@@ -159,7 +159,12 @@ let
       asap_warn_minutes=${toString cfg.asapWarnMinutes}
       lookback=${toString cfg.lookback}
       checks_file=${checksFile}
-      stateful_re=${lib.escapeShellArg "^(${lib.concatStringsSep "|" cfg.statefulPackages}):"}
+      stateful_re=${
+        # An empty list matches nothing: no line has text before its start.
+        lib.escapeShellArg (
+          if cfg.statefulPackages == [ ] then "x^" else "^(${lib.concatStringsSep "|" cfg.statefulPackages}):"
+        )
+      }
       migrating_re=${lib.escapeShellArg "^(${lib.concatStringsSep "|" cfg.migratingPackages}):"}
       notify_cmd=${lib.escapeShellArg config.nas.notify.command}
       busy_units=(${lib.escapeShellArgs cfg.busyUnits})
@@ -292,13 +297,12 @@ in
     };
     statefulPackages = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [
-        # Not here: Immich and Paperless dump their database before a new version migrates it
-        # (immich-prepare, paperless-prepare); a postgres major fails the build (assertions in
-        # immich.nix and paperless.nix), a minor needs no dump; docker.service is not restarted by a
-        # switch (docker.nix), a new version starts with the next boot.
-        "jellyfin"
-      ];
+      # None. Immich and Paperless dump their database before a new version migrates it (immich-prepare,
+      # paperless-prepare); a postgres major fails the build (assertions in immich.nix and
+      # paperless.nix), a minor needs no dump; docker.service is not restarted by a switch (docker.nix),
+      # a new version starts with the next boot. Jellyfin still runs in a container, whose image no
+      # deploy touches; its native module has to bring a dump of its own.
+      default = [ ];
       description = "Closure names (as `nix store diff-closures` prints them) whose change makes a release need a person: refused in every lane.";
     };
     migratingPackages = lib.mkOption {
