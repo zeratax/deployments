@@ -8,8 +8,8 @@ ROAM_STORE = "/var/lib/pi-roam/.local/share/pi/pis/default/server/store.sqlite"
 TABLE = '"pi.sessions.store:pi.sessions.conversations"'
 
 # Fake commits on main, oldest first; X is on no branch.
-A, B, C, D, E, F, G, X = (ch * 40 for ch in "abcdef01")
-COMMITS = [A, B, C, D, E, F, G]
+A, B, C, D, E, F, G, X, H, I = (ch * 40 for ch in "abcdef0123")
+COMMITS = [A, B, C, D, E, F, G, H, I]
 releases: list[dict] = []
 paths: dict[str, str] = {}
 deployments: list[dict] = []
@@ -310,3 +310,20 @@ with subtest("nothing pending: one conditional request, no statuses"):
     assert [r["code"] for r in after] == [304], after
     assert sum(len(statuses(i)) for i in range(1, 12)) == count
     machine.fail("systemctl is-failed nas-auto-deploy.service")
+
+with subtest("a failed unit rolls back, unless a database may have migrated"):
+    before = current()
+    publish(8, H, rel["sw-broken"])
+    request(13, H, "now", [23])
+    run()
+    expect(13, "failure", "rolled back: switch-to-configuration exited 4")
+    wait_pushes("rolled back", 1)
+    assert current() == before
+    publish(9, I, rel["sw-migrating"])
+    request(14, I, "now", [24])
+    run()
+    expect(14, "failure", "running 0.1.9, but the switch exited 4; not rolled back (immich may have migrated)")
+    push = wait_pushes("switched with errors", 1)[0]
+    assert "broken.service" in push["message"], push
+    assert current() == rel["sw-migrating"]
+    assert machine.succeed("readlink -f /nix/var/nix/profiles/system").strip() == rel["sw-migrating"]

@@ -5,7 +5,8 @@
 #     release interrupts (dry-activate's lists); now waits for neither, but for hard locks
 #   - a release takes now over window over asap from its requests: a window request holds an asap one
 #   - a hand deploy holds every lane until a release is that system or a later `now` request
-#   - a release that changes a stateful package is refused; dry-activate mode switches nothing
+#   - a release that changes a stateful package is refused; a failed unit rolls back, but not once a
+#     database may have migrated; dry-activate mode switches nothing
 #   - real switches between NixOS systems, with the health check and pushes
 # The releases are variants of the machine's own system (extendModules), registered in its store but
 # not part of its closure. The test script itself is ./auto-deploy.py.
@@ -118,6 +119,7 @@ let
   fakeJellyfin =
     pkgs.runCommand "jellyfin-9.9" { }
       "mkdir -p $out/bin && touch $out/bin/jellyfin-test";
+  fakeImmich = pkgs.runCommand "immich-9.9" { } "mkdir -p $out/bin && touch $out/bin/immich-test";
 in
 pkgs.testers.runNixOSTest {
   name = "nas-auto-deploy";
@@ -146,6 +148,19 @@ pkgs.testers.runNixOSTest {
             change
           ];
         }).config.system.build.toplevel;
+      broken = {
+        imports = [
+          (mark "pi-roam" "4")
+          (mark "unrelated" "3")
+        ];
+        systemd.services.broken = {
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.coreutils}/bin/false";
+          };
+        };
+      };
       mark = unit: value: { systemd.services.${unit}.environment.MARK = lib.mkForce value; };
       releases = {
         # what the owner switches to by hand: the deployer in switch mode, nothing else changed
@@ -166,6 +181,13 @@ pkgs.testers.runNixOSTest {
             (mark "unrelated" "2")
           ];
           environment.systemPackages = [ fakeJellyfin ];
+        };
+        # a unit that fails
+        sw-broken = release broken;
+        # the same with a new Immich, whose database migrates on the first start
+        sw-migrating = release {
+          imports = [ broken ];
+          environment.systemPackages = [ fakeImmich ];
         };
         # a hand deploy no release is
         hand = release {

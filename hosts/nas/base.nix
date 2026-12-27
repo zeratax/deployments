@@ -156,6 +156,9 @@ in
       "sshd.service"
       "systemd-networkd.service"
     ];
+    # It judges a boot, so a switch leaves it alone. Rerunning it restarts boot-complete.target and with
+    # it systemd-bless-boot, which fails on an entry that is blessed already: the switch exits 4.
+    restartIfChanged = false;
     # A failed check reboots, which uses up one try; after `tries` the entry is skipped.
     unitConfig.FailureAction = "reboot";
     serviceConfig = {
