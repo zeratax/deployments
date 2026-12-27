@@ -39,6 +39,8 @@
   sso = import ./sso.nix { inherit pkgs inputs; };
   # sso-immich.nix: a real Immich login through a real Authelia, and who is kept out.
   sso-immich = import ./sso-immich.nix { inherit pkgs inputs; };
+  # sso-paperless.nix: the same for Paperless, where people link their account once.
+  sso-paperless = import ./sso-paperless.nix { inherit pkgs inputs; };
   # security-watch-scan.nix with a stand-in for collect.py: request, result, and every refusal.
   security-watch-scan = import ./security-watch-scan.nix { inherit pkgs; };
   # roam/vm.nix: a deploy restarts a VM while Roam keeps reconnecting to it.
