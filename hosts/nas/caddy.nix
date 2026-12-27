@@ -101,7 +101,7 @@ let
       zone = "abdinghoff";
       proxy = "reverse_proxy 127.0.0.1:${toString config.services.paperless.port}";
     };
-    # Authelia's login page (sso.nix). DNS: a CNAME to roam.abdinghoff.org, which ddns.nix keeps current.
+    # Authelia's login page (sso.nix).
     "auth.abdinghoff.org" = {
       zone = "abdinghoff";
       proxy = "reverse_proxy 127.0.0.1:9091";

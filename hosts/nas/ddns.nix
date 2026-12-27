@@ -36,6 +36,7 @@ let
         "dav"
         "smart"
         "roam"
+        "auth"
       ];
     };
   };
