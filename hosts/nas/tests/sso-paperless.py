@@ -56,6 +56,13 @@ with subtest("people as on the NAS: another name in Paperless than in LLDAP, no 
     person("bob", "jellyfin")
     before = users()
 
+with subtest("Paperless' own login page behind the proxy: a wrong password is a wrong password, no error 500"):
+    code = nas.succeed(
+        f"curl -fsS -c /tmp/jar -o /dev/null {APP}/accounts/login/ && "
+        f"curl -s -b /tmp/jar -o /dev/null -w '%{{http_code}}' -e {APP} --data-urlencode login=nobody --data-urlencode password=x "
+        f"--data-urlencode csrfmiddlewaretoken=$(awk '$6 == \"csrftoken\" {{print $7}}' /tmp/jar) {APP}/accounts/login/")
+    assert code == "200", code
+
 with subtest("the button is on the login page"):
     nas.succeed(f"curl -fsS {APP}/accounts/login/ | grep -q abdinghoff.org")
 

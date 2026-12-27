@@ -193,6 +193,9 @@ in
       # only from the docker bridges and loopback (no firewall opening), so this widens nothing a
       # LAN client could use. Narrow it once the subnet is known.
       PAPERLESS_TRUSTED_PROXIES = "172.16.0.0/12";
+      # One proxy in front. Unset, Paperless counts the addresses above instead, and two for the same
+      # proxy (127.0.0.1 and ::1, caddy.nix) make every login a 500.
+      PAPERLESS_ALLAUTH_TRUSTED_PROXY_COUNT = 1;
       # What `configureTika` would set, for the Tika container and the native Gotenberg.
       PAPERLESS_GOTENBERG_ENABLED = true;
       PAPERLESS_TIKA_GOTENBERG_ENDPOINT = "http://127.0.0.1:${toString gotenbergPort}";

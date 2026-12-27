@@ -26,6 +26,9 @@ pkgs.testers.runNixOSTest {
         config.nas.sso.paperless.env "paperless-client-secret-for-the-test";
       environment.etc."sso-link.py".source = ./sso-link.py;
 
+      # As ../caddy.nix sets it on the NAS: one proxy, two addresses.
+      services.paperless.settings.PAPERLESS_TRUSTED_PROXIES = lib.mkForce "127.0.0.1,::1";
+
       # Documents are ./paperless.nix' test: no office conversion here.
       virtualisation.oci-containers.containers = lib.mkForce { };
       services.gotenberg.enable = lib.mkForce false;
