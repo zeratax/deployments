@@ -10,9 +10,8 @@
 #   what the config relies on: the groups below, and Authelia's own login, read-only.
 # - The admin login is `admin`, its password `lldap-admin-password` in secrets/sso.yaml. The config
 #   wins: a password changed on the page is reset at the next start.
-# - Authelia: password or passkey, one factor. No mail server, so password resets happen on LLDAP's
-#   page and Authelia neither resets nor changes passwords. Adding a passkey asks for a one-time code
-#   that Authelia writes to /var/lib/authelia-main/notification.txt (root reads it).
+# - Authelia: password or passkey, one factor. Passwords are set and reset on LLDAP's page only.
+#   Adding the first passkey asks for a one-time code, which Authelia mails to the person.
 # - OIDC is not configured yet: Authelia refuses a provider without clients. The first app brings it.
 # - Backups: both SQLite databases are dumped by backup/backup.sh. LLDAP's passwords also need
 #   `lldap-key-seed`, Authelia's database `authelia-storage-key`: never change either.
@@ -36,6 +35,7 @@ let
     "lldap-authelia-password"
     "authelia-jwt"
     "authelia-storage-key"
+    "authelia-smtp-env" # ./authelia-smtp-secret.sh
   ];
   secret = name: "${cfg.secretsDir}/${name}";
 
@@ -202,7 +202,15 @@ in
           }
         ];
         storage.local.path = "${stateDir}/db.sqlite3";
-        notifier.filesystem.filename = "${stateDir}/notification.txt";
+        notifier = {
+          # Logins must not depend on the mail server being up when Authelia starts.
+          disable_startup_check = true;
+          # Server, login and password come from the secret `authelia-smtp-env`.
+          smtp = {
+            sender = "abdinghoff.org <noreply@abdinghoff.org>";
+            subject = "[abdinghoff.org] {title}";
+          };
+        };
         ntp.disable_failure = true; # logins must not depend on an NTP server at start
       };
     };
@@ -250,6 +258,7 @@ in
         after = [ "lldap-provision.service" ];
         onFailure = [ config.nas.notify.onFailure ];
         serviceConfig = {
+          EnvironmentFile = secret "authelia-smtp-env";
           LoadCredential = [ "ldapPassword:${secret "lldap-authelia-password"}" ];
           RestartMode = "direct"; # one push when it gives up, not one per retry
         };

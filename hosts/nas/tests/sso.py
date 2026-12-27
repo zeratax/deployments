@@ -95,7 +95,12 @@ with subtest("one factor opens an app, and the signed-in person can start adding
     register = ("PUT", "secondfactor/webauthn/credential/register", {"description": "key"})
     assert portal(*register)[0] == "403"  # not before the one-time code
     assert portal("POST", "user/session/elevation")[0] == "200"
-    note = nas.succeed("cat /var/lib/authelia-main/notification.txt")
+    # The code arrives by mail, from the sender address, at the address in LLDAP.
+    nas.wait_until_succeeds("curl -fsS http://127.0.0.1:8025/api/v1/messages | jq -e '.total == 1'", timeout=30)
+    mail = json.loads(nas.succeed("curl -fsS http://127.0.0.1:8025/api/v1/message/latest"))
+    assert mail["From"]["Address"] == "noreply@abdinghoff.org", mail
+    assert [to["Address"] for to in mail["To"]] == ["alice@example.org"], mail
+    note = mail["Text"]
     codes = re.findall(r"^\s*([A-Z0-9]{8})\s*$", note, re.M)
     assert len(codes) == 1, note
     assert portal("PUT", "user/session/elevation", {"otc": codes[0]})[0] == "200"
@@ -103,7 +108,7 @@ with subtest("one factor opens an app, and the signed-in person can start adding
     assert code == "200" and "abdinghoff.org" in body, (code, body)
 
 with subtest("no secret in the store paths of the units, none in the journal"):
-    for s in (ADMIN, BIND, "key-seed-for-the-test", "authelia-storage-for-the-test"):
+    for s in (ADMIN, BIND, "key-seed-for-the-test", "authelia-storage-for-the-test", "smtp-password-for-the-test"):
         nas.fail(f"systemctl cat lldap lldap-provision authelia-main | grep -F -- {s}")
         nas.fail(f"journalctl -b -u lldap -u lldap-provision -u authelia-main --no-pager | grep -F -- {s}")
 
