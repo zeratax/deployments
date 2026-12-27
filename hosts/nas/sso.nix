@@ -12,7 +12,8 @@
 #   wins: a password changed on the page is reset at the next start.
 # - Authelia: password or passkey, one factor. Passwords are set and reset on LLDAP's page only.
 #   Adding the first passkey asks for a one-time code, which Authelia mails to the person.
-# - OIDC is not configured yet: Authelia refuses a provider without clients. The first app brings it.
+# - Apps that log in through Authelia (OIDC) each have a file of their own, sso-<app>.nix, which adds a
+#   client below and sets up the app. Authelia lets in only the LLDAP group the client names.
 # - Backups: both SQLite databases are dumped by backup/backup.sh. LLDAP's passwords also need
 #   `lldap-key-seed`, Authelia's database `authelia-storage-key`: never change either.
 {
@@ -36,6 +37,11 @@ let
     "authelia-jwt"
     "authelia-storage-key"
     "authelia-smtp-env" # ./authelia-smtp-secret.sh
+  ];
+  oidc = cfg.oidcClients != { };
+  oidcSecretNames = [
+    "authelia-oidc-hmac"
+    "authelia-oidc-key"
   ];
   secret = name: "${cfg.secretsDir}/${name}";
 
@@ -96,6 +102,28 @@ in
   imports = [ ./notify.nix ];
 
   options.nas.sso = {
+    oidcClients = lib.mkOption {
+      default = { };
+      description = "Apps that log in through Authelia, by client id.";
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            group = lib.mkOption {
+              type = lib.types.str;
+              description = "The LLDAP group that may use the app.";
+            };
+            secretDigest = lib.mkOption {
+              type = lib.types.str;
+              description = "pbkdf2 digest of the client secret (`authelia crypto hash generate pbkdf2`).";
+            };
+            settings = lib.mkOption {
+              type = lib.types.attrsOf lib.types.anything;
+              description = "The rest of Authelia's client entry.";
+            };
+          };
+        }
+      );
+    };
     groups = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [
@@ -124,7 +152,18 @@ in
       lib.genAttrs secretNames (_: {
         sopsFile = ./secrets/sso.yaml;
       })
+      // lib.optionalAttrs oidc (
+        lib.genAttrs oidcSecretNames (_: {
+          sopsFile = ./secrets/sso-oidc.yaml;
+        })
+      )
     );
+
+    # The apps on this machine reach Authelia without the detour over the router and public DNS.
+    networking.hosts = lib.mkIf oidc {
+      "127.0.0.1" = [ "auth.abdinghoff.org" ];
+      "::1" = [ "auth.abdinghoff.org" ];
+    };
 
     services.lldap = {
       enable = true;
@@ -152,6 +191,8 @@ in
       secrets = {
         jwtSecretFile = secret "authelia-jwt";
         storageEncryptionKeyFile = secret "authelia-storage-key";
+        oidcHmacSecretFile = lib.mkIf oidc (secret "authelia-oidc-hmac");
+        oidcIssuerPrivateKeyFile = lib.mkIf oidc (secret "authelia-oidc-key");
       };
       environmentVariables.AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE = "%d/ldapPassword";
       settings = {
@@ -201,6 +242,31 @@ in
             authelia_url = "https://auth.abdinghoff.org";
           }
         ];
+        identity_providers = lib.mkIf oidc {
+          oidc = {
+            authorization_policies = lib.mapAttrs (_: c: {
+              default_policy = "deny";
+              rules = [
+                {
+                  policy = "one_factor";
+                  subject = "group:${c.group}";
+                }
+              ];
+            }) cfg.oidcClients;
+            clients = lib.mapAttrsToList (
+              id: c:
+              {
+                client_id = id;
+                client_secret = c.secretDigest;
+                authorization_policy = id;
+                consent_mode = "implicit"; # our own apps: no "allow access?" page
+                require_pkce = true;
+                pkce_challenge_method = "S256";
+              }
+              // c.settings
+            ) cfg.oidcClients;
+          };
+        };
         storage.local.path = "${stateDir}/db.sqlite3";
         notifier = {
           # Logins must not depend on the mail server being up when Authelia starts.
