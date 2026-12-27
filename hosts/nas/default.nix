@@ -40,6 +40,7 @@
     ./media-vote.nix # vote.dmnd.sh: ratings, deletion candidates, Leaving soon (dry run)
     ./caddy.nix # the edge, replacing the Traefik container (CADDY-CUTOVER.md)
     ./crowdsec.nix
+    ./sso.nix # LLDAP + Authelia: auth.abdinghoff.org (one account per person)
     ./cutover.nix # ownership list, first-boot units and helper (installer RUNBOOK)
     ./auto-deploy.nix # pull deploys from FlakeHub (AUTO-DEPLOY.md)
     ./auto-deploy-github.nix # the deployer's GitHub App token (deployments: write on this repo)

@@ -144,6 +144,8 @@ SQLITE_DBS=(
   radarr=/volume2/docker/arr-stack/radarr/radarr.db
   prowlarr=/volume2/docker/arr-stack/prowlarr/prowlarr.db
   jellyseerr=/volume2/docker/arr-stack/jellyseerr/db/db.sqlite3
+  lldap=/var/lib/lldap/users.db
+  authelia=/var/lib/authelia-main/db.sqlite3
   pi-roam=/var/lib/pi-roam/.local/share/pi/pis/default/server/store.sqlite
 )
 # SQLite's online backup API copies one consistent state, WAL included, while the apps keep
