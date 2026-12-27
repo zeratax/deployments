@@ -49,6 +49,37 @@ let
     "volume1.mount"
     "volume2.mount"
   ];
+  dumpDir = "/var/lib/immich-dumps"; # root's; the two newest before-an-upgrade dumps
+
+  # immich-prepare.service, as root before every server start (the server runs the migrations). An older
+  # Immich can't read a migrated database, so a new version gets a dump first: the way back is that dump
+  # and the old package. Immich notes each version it ran as in version_history; none = nothing to save.
+  # A dump is kept once made, so a retry after a half-done migration doesn't replace the good one.
+  prepare = pkgs.writeShellScript "immich-prepare" ''
+    set -eu -o pipefail
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.findutils
+        pkgs.util-linux
+        config.services.postgresql.package
+      ]
+    }
+    now=${config.services.immich.package.version}
+    db() { runuser -u postgres -- psql -h /run/postgresql -d immich -v ON_ERROR_STOP=1 -Atc "$1"; }
+    [ -n "$(db "select to_regclass('public.version_history')")" ] || exit 0
+    was=$(db 'select version from version_history order by "createdAt" desc limit 1')
+    [[ $was =~ ^[0-9]+(\.[0-9]+)+$ ]] && [ "$was" != "$now" ] || exit 0
+    dump=${dumpDir}/immich-$was-to-$now.dump
+    if [ ! -s "$dump" ]; then
+      install -d -m 0700 ${dumpDir}
+      runuser -u postgres -- pg_dump -h /run/postgresql -Fc immich >"$dump.part" \
+        || { echo "no dump of the database before $was -> $now, refusing to start" >&2; exit 1; }
+      mv "$dump.part" "$dump"
+      echo "database dumped before $was -> $now: $dump"
+    fi
+    find ${dumpDir} -name 'immich-*.dump' -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | xargs -r rm --
+  '';
 in
 {
   disabledModules = [ "services/web-apps/immich.nix" ];
@@ -63,15 +94,13 @@ in
   users.users.immich.uid = 1100;
   users.groups.immich.gid = 1100;
 
-  # A nixpkgs bump must not silently upgrade Immich, the postgres major or VectorChord: each
-  # migrates the database on the next start. Dump first, then bump this deliberately.
+  # Immich and VectorChord may move with nixpkgs: immich-prepare dumps the database before a new
+  # Immich migrates it, and the module updates VectorChord and rebuilds its indexes itself. A postgres
+  # major can't: it needs its own dump and restore.
   assertions = [
     {
-      assertion =
-        config.services.immich.package.version == "4.0.1"
-        && config.services.postgresql.package.psqlSchema == "18"
-        && config.services.postgresql.package.pkgs.vectorchord.version == "1.1.1";
-      message = "Immich/postgres/vchord changed: dump first, then bump this deliberately (services/immich.md).";
+      assertion = config.services.postgresql.package.psqlSchema == "18";
+      message = "The postgres major changed: dump and restore first (IMMICH-CUTOVER.md).";
     }
   ];
 
@@ -96,10 +125,27 @@ in
     machine-learning.environment.MACHINE_LEARNING_MODEL_REVISION = "main";
   };
 
+  systemd.services.immich-prepare = {
+    description = "Immich: a database dump before a new version migrates it";
+    onFailure = [ config.nas.notify.onFailure ];
+    requires = [ "postgresql.target" ];
+    after = [ "postgresql.target" ];
+    unitConfig.ConditionPathExists = restoredStamp;
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = prepare;
+      TimeoutStartSec = "1h";
+    };
+  };
+
   systemd.services.immich-server = {
     # Jona hears about a crash loop or a start refused because the pool is down.
     onFailure = [ config.nas.notify.onFailure ];
-    after = poolMounts ++ [ "nas-roots-volume1.service" ];
+    after = poolMounts ++ [
+      "nas-roots-volume1.service"
+      "immich-prepare.service"
+    ];
+    requires = [ "immich-prepare.service" ];
     requisite = poolMounts;
     unitConfig = {
       ConditionPathExists = restoredStamp;

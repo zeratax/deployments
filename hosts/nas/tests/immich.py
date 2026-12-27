@@ -88,3 +88,30 @@ with subtest("nothing for immich listens on anything but 2283 outside loopback")
     machine.succeed("curl -sf http://[::1]:2283/api/server/ping | grep -q pong")
     machine.fail("ss -tln | grep -E '[ :]3003 ' | grep -vE '127.0.0.1|\\[::1\\]'")
     machine.fail("ss -tln | grep -E ':(5432|6379) ' | grep -vE '127.0.0.1|\\[::1\\]'")
+
+with subtest("a new version: the database is dumped before it migrates"):
+    sql = "sudo -u postgres psql -d immich -Atc "
+    # Immich notes its version shortly after a start, not during it.
+    machine.wait_until_succeeds(sql + "'select count(*) > 0 from version_history' | grep -qx t", timeout=60)
+    version = machine.succeed(sql + "'select version from version_history order by \"createdAt\" desc limit 1'").strip()
+    machine.fail("test -e /var/lib/immich-dumps")  # the first start had nothing to save
+    machine.succeed("systemctl restart immich-server")
+    machine.fail("test -e /var/lib/immich-dumps")  # same version: no dump
+    machine.succeed("systemctl stop immich-server", sql + "\"update version_history set version = '3.0.0'\"")
+    machine.succeed("systemctl start immich-server")
+    dump = f"/var/lib/immich-dumps/immich-3.0.0-to-{version}.dump"
+    machine.succeed(f"sudo -u postgres pg_restore -l <{dump} | grep 'TABLE DATA public asset '")
+    assert machine.succeed("stat -c '%U %a' /var/lib/immich-dumps").strip() == "root 700"
+    machine.wait_until_succeeds("curl -sf http://localhost:2283/api/server/ping | grep -q pong", timeout=300)
+    # The running version is noted again, so the next start dumps nothing.
+    machine.wait_until_succeeds(
+        sql + f"'select version from version_history order by \"createdAt\" desc limit 1' | grep -qx '{version}'", timeout=60
+    )
+
+with subtest("no dump, no start"):
+    machine.succeed("systemctl stop immich-server", sql + "\"update version_history set version = '3.0.1'\"")
+    machine.succeed("rm -r /var/lib/immich-dumps && touch /var/lib/immich-dumps")  # a file: nothing can be written there
+    machine.fail("systemctl start immich-server")
+    assert machine.succeed(sql + "'select max(version) from version_history'").strip() == "3.0.1"
+    machine.succeed("rm /var/lib/immich-dumps", "systemctl start immich-server")
+    machine.succeed(f"test -s /var/lib/immich-dumps/immich-3.0.1-to-{version}.dump")
