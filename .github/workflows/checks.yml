@@ -1,0 +1,123 @@
+name: Checks
+
+# Before a merge: lint, the NAS builds, the VM tests this PR changes, and a comment with what it opens
+# (ports, sites, users, secrets, services). Every Monday all VM tests. Logic: ../scripts.
+#
+# Agents write these PRs, and their code runs here before anyone has read it. So: no `id-token` (with it
+# a job could publish a FlakeHub release, which the NAS runs as root), hence no FlakeHub Cache either;
+# no write access except in `comment`, which checks nothing out. The one secret is archive-browser's
+# read-only deploy key; PRs from forks don't get it and stop at `All checks`.
+
+on:
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: &read
+      contents: read
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the merge commit, whose first parent is main
+          persist-credentials: false
+      - &nix
+        uses: DeterminateSystems/determinate-nix-action@16f94ba7aae399b9f9077c254b6719ec6de7e3e3 # v3.24.2
+      - run: nix shell --inputs-from . nixpkgs#{actionlint,shellcheck,zizmor,gitleaks} -c bash .github/scripts/lint.sh HEAD^1
+
+  plan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: *read
+    outputs:
+      tests: ${{ steps.plan.outputs.tests }}
+      exposure: ${{ steps.plan.outputs.exposure }}
+    steps:
+      - *checkout
+      - &key
+        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.ARCHIVE_BROWSER_DEPLOY_KEY }}
+      - *nix
+      - id: plan
+        run: bash .github/scripts/pr-plan.sh ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+
+  build:
+    name: NAS builds
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: *read
+    steps:
+      - *checkout
+      - *key
+      - *nix
+      - run: nix build -L --no-link --no-accept-flake-config .#nixosConfigurations.nas.config.system.build.toplevel
+
+  test:
+    name: VM test ${{ matrix.test }}
+    needs: plan
+    if: needs.plan.outputs.tests != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: *read
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(needs.plan.outputs.tests) }}
+    env:
+      TEST: ${{ matrix.test }}
+    steps:
+      - *checkout
+      - *key
+      - *nix
+      - run: | # once more if it fails: some tests are timing-sensitive on a slow runner
+          run() { nix build -L --no-link --no-accept-flake-config ".#checks.x86_64-linux.$TEST"; }
+          run || { echo "::warning::$TEST failed once"; run; }
+
+  comment:
+    needs: plan
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+      TEXT: ${{ needs.plan.outputs.exposure }}
+    steps:
+      - run: |
+          mark='<!-- exposure -->'
+          old=$(gh api --paginate "$PR" --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$mark\"))) | .url" | head -n 1)
+          [ -n "$TEXT$old" ] || exit 0
+          body="$mark"$'\n'"${TEXT:-No change in what the NAS opens, lets in or runs.}"
+          if [ -n "$old" ]; then gh api -X PATCH "$old" -f body="$body"; else gh api "$PR" -f body="$body"; fi > /dev/null
+
+  # The one check the branch rule requires: jobs that had nothing to do count as passed.
+  all:
+    name: All checks
+    if: always()
+    needs: [lint, plan, build, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ join(needs.*.result, ' ') }}
+      PLAN: ${{ needs.plan.result }}
+    steps:
+      - run: |
+          echo "lint, plan, build, test: $RESULTS"
+          [ "$PLAN" = success ] && ! grep -qE 'failure|cancelled' <<< "$RESULTS"
