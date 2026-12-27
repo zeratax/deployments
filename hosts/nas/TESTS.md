@@ -12,6 +12,23 @@ nix flake check path:.                                  # all, plus deploy-rs' c
 modules it is about, not the whole `nas` configuration; the full system is only built
 (`nix build path:.#nixosConfigurations.nas.config.system.build.toplevel`).
 
+## In CI
+
+`.github/workflows/checks.yml` runs on every PR: a lint (workflows, their scripts, no secret in the new
+commits), the build of the whole NAS system, the VM tests whose derivation the PR changes, and a comment
+with what the PR opens on the NAS (ports, firewall rules, sites, users, secrets, services, versions that
+need care). Every Monday it runs all VM tests, for what reached `main` without a PR. `installer`,
+`dryrun` and `nas-base` never run there; `.github/scripts/pr-plan.sh` says why.
+
+The same by hand, for the committed state:
+
+```sh
+bash .github/scripts/pr-plan.sh origin/main      # which VM tests, what it opens
+nix shell --inputs-from . nixpkgs#{actionlint,shellcheck,zizmor,gitleaks} -c bash .github/scripts/lint.sh origin/main
+```
+
+## The checks
+
 | check | what it proves |
 |---|---|
 | `nas-base` | users.nix, storage.nix, samba.nix, recycle.nix, notify.nix on a replica of the disk stack (md1 RAID5 over 4 disks, md2, LVM, btrfs with the production UUIDs, names and labels, UGACL bit set with `ugreen-btrfstune`). With the bit set the box still boots to SSH, md/LVM assemble in stage 2 (a stray array is ignored), the pools are refused and nothing creates, starts on or remounts the empty mount points (timers, restarts, logins all refused). Then the phase-4 flag clear: share/home roots fixed (jonaa's home is pool2's subvolume mounted inside pool1's `/home` over an empty `root:root 000` directory: `nas-roots-home` leaves that stub alone, and with only the NVMe mount down the stub stays, the user manager and jonaa's SMB home refuse and ingo's home stays up), ownership normalization per owner (ingo's home to ingo) with its revert record, Samba access matrix and modes, the scanner writing into Paperless/consume only through 04's ACL (also after a chown to 0:0, as Paperless does at every start), the recycle guard, LAN-only binding, btrbk, scrub, mdcheck, and a RAID5 that starts degraded in stage 2. `#recycle` retention with the VM clock moved from 80 days back to 92 ahead, so ctimes really age: purged by ctime, never by mtime; a tree moved in by hand waits as a whole until it has been quiet for 30 days; grace period with "would purge" counts, restarted by deleting the epoch; symlinks (also one to a live tree) and nested subvolumes untouched; refused bins (a symlink, reached through one, a mount below); skipped without timesyncd's flag or with a clock behind the last run (the `notBefore` floor is set to 0 here). Pushes that arrive, through the fake Home Assistant: "pool not mounted" (nas-pools-check), a failed btrbk run, a refused cleanup run, a failed cleanup run, and mdadm's DegradedArray from early stage 2; and that mdadm's TestMessage is not pushed. |
