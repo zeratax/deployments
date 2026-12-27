@@ -25,7 +25,7 @@ DIRECT_STATE = "/volume2/docker/restic/offsite-direct.state"
 DIRECT_COMPLETE = "/volume2/docker/restic/offsite-direct.complete"
 DIRECT_FIRST = "/volume2/docker/restic/offsite-direct.first-start"
 BOX_REPO = "/home/u628131-sub2/restic-offsite"  # the Storage Box's repo, seen from inside the VM
-MAIN_PATHS = ["/volume2/@home/jonaa", "/volume1/Media/Photos", "/volume1/Paperless", "/volume2/docker"]
+MAIN_PATHS = ["/volume2/@home/jonaa", "/volume1/Media/Photos", "/volume1/Paperless", "/volume2/docker", "/var/lib/pi-roam"]
 # the irreplaceable trees in upload order, smallest first (sets.sh)
 TREES = ["/volume1/Resources", "/volume1/Games/Saves", "/volume1/Archive/tm-geoshots", "/volume1/Projects"]
 
@@ -245,6 +245,7 @@ with subtest("fake NAS layout on mounted pools"):
             "/volume2/docker/arr-stack/radarr/radarr.db",
             "/volume2/docker/arr-stack/prowlarr/prowlarr.db",
             "/volume2/docker/arr-stack/jellyseerr/db/db.sqlite3",
+            "/var/lib/pi-roam/.local/share/pi/pis/default/server/store.sqlite",
         ):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             d = sqlite3.connect(path)
@@ -315,7 +316,7 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
     assert main[0]["tags"] == ["scheduled"], main
     assert sorted(irr[0]["tags"]) == ["irreplaceable", "scheduled"], irr
     assert sorted(main[0]["paths"]) == sorted(
-        ["/volume2/@home/jonaa", "/volume1/Media/Photos", "/volume1/Paperless", "/volume2/docker"]
+        MAIN_PATHS
     ), main
     assert sorted(irr[0]["paths"]) == sorted(
         [
@@ -381,7 +382,7 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
     )
     machine.succeed(f"cat > /tmp/check-dumps.py <<'EOF'\n{check}\nEOF")
     names = ["archiver", "patreon-dl", "jellyfin", "jellyfin-playback-reporting"]
-    names += ["sonarr", "radarr", "prowlarr", "jellyseerr"]
+    names += ["sonarr", "radarr", "prowlarr", "jellyseerr", "pi-roam"]
     got = json.loads(machine.succeed("python3 /tmp/check-dumps.py " + " ".join(names)))
     assert got["jellyfin"] == ["delete", "ok", "jellyfin-in-wal"], got  # the row that was only in the -wal
     assert got["patreon-dl"][2] == "/volume1/Archive/stuff/patreon/.patreon-dl/db.sqlite", got
