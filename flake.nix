@@ -158,9 +158,12 @@
         #   profiles.system.path = deployLib.activate.nixos self.nixosConfigurations.nas; };
       };
 
-      # `nix flake check` runs deploy-rs's schema/health checks, plus the NAS VM tests.
-      checks = nixpkgs.lib.recursiveUpdate (builtins.mapAttrs (
-        _: lib: lib.deployChecks self.deploy
-      ) deploy-rs.lib) { ${system} = nasTests; };
+      # `nix flake check` runs deploy-rs's schema/health checks.
+      checks = builtins.mapAttrs (_: lib: lib.deployChecks self.deploy) deploy-rs.lib;
+
+      # The NAS VM tests, still called `.#checks.x86_64-linux.<name>`: Nix looks for that name in here,
+      # too. As a real `checks` output, publishing a release (flakehub-push) evaluated them all, which took
+      # 18 GB on a CI machine with 16; without them it is 10. FlakeHub doesn't look into this one.
+      legacyPackages.${system}.checks.${system} = nasTests;
     };
 }

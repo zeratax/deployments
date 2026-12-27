@@ -251,7 +251,8 @@ runs that, its deployer stays a dry run, so it cannot switch itself to it: that 
      release (FlakeHub's exact-version requirement; unverified);
    - how long `include-output-paths` takes: it evaluates every output of the flake (surface, navi,
      the installer images), so a broken unrelated output blocks NAS releases. If that is a problem,
-     publish a sub-flake (`directory:`) with only `nixosConfigurations.nas`.
+     publish a sub-flake (`directory:`) with only `nixosConfigurations.nas`. The VM tests are kept out of
+     it (`flake.nix`): with them it needed 18 GB, and the CI machine (16 GB) was shut down mid-publish.
 3. The GitHub App and its token file on the NAS, then `nas.autoDeploy.enable = true;` (still
    `dry-activate`). Merge a few PRs and watch: the deployment statuses ("waiting for: …", "dry run:
    would switch …"), whether GitHub shows them on the PR pages (the requests are for the merge

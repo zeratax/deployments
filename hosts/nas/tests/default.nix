@@ -1,4 +1,4 @@
-# NixOS VM tests (and the fan unit tests) for the NAS config, exposed as flake checks:
+# NixOS VM tests (and the unit tests) for the NAS config:
 #   nix build path:.#checks.x86_64-linux.<name> -L
 # What each one proves, and what none of them can: ../TESTS.md. `pkgs` is the NAS's own
 # nixpkgs (flake input nixpkgs-nas, with pkgs/overlay.nix), so the tests run what the box runs.

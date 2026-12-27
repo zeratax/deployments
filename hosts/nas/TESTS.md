@@ -1,12 +1,16 @@
 # NAS tests
 
-All of them are flake checks (`hosts/nas/tests/default.nix`), built with the NAS's own nixpkgs
-(input `nixpkgs-nas`). From the repo root:
+All of them are in `hosts/nas/tests/default.nix`, built with the NAS's own nixpkgs (input
+`nixpkgs-nas`). From the repo root:
 
 ```sh
 nix build path:.#checks.x86_64-linux.nas-base -L        # one check
-nix flake check path:.                                  # all, plus deploy-rs' checks
+nix eval --json path:.#checks.x86_64-linux --apply builtins.attrNames \
+  | jq -r '"path:.#checks.x86_64-linux." + .[]' | xargs nix build -L                    # all
 ```
+
+`nix flake check` does not run them: they are not in the flake's real `checks`, because publishing a
+release evaluated all of those and ran out of memory (`flake.nix`).
 
 `path:` so that files jj has not put in git's index are seen. Each VM test imports only the
 modules it is about, not the whole `nas` configuration; the full system is only built
