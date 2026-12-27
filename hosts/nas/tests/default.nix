@@ -37,6 +37,8 @@
   caddy = import ./caddy.nix { inherit pkgs inputs; };
   # security-watch-scan.nix with a stand-in for collect.py: request, result, and every refusal.
   security-watch-scan = import ./security-watch-scan.nix { inherit pkgs; };
+  # roam/vm.nix: a deploy restarts a VM while Roam keeps reconnecting to it.
+  roam-vm-switch = import ./roam-vm-switch.nix { inherit pkgs; };
   # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on
   # RAM COW overlays, NIC naming, watchdog arming, dead-man and thermal-guard reboots.
   dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };

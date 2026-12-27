@@ -401,8 +401,17 @@ in
   # Start on first use (see ../roam-vms.nix).
   systemd.sockets."${name}-ssh" = {
     description = "SSH into VM ${name} for Pi Roam (starts it)";
-    wantedBy = [ "sockets.target" ];
+    wantedBy = [
+      "sockets.target"
+      "microvm@${name}.service" # see partOf
+    ];
     listenStreams = [ "127.0.0.1:${toString sshPort}" ];
+    # Whoever stops or restarts the VM's unit, a deploy above all, closes the socket until the VM starts
+    # again (wantedBy). Roam reconnects at once: while the VM stops, that called off the stop of its
+    # virtiofsd, the VM started on daemons that were ending and died, and the proxy with it: a failed
+    # unit, and the deploy was rolled back (tests/roam-vm-switch.nix). An idle VM's own poweroff is no
+    # stop job, so the socket stays open then.
+    partOf = [ "microvm@${name}.service" ];
   };
   systemd.services."${name}-ssh" = {
     description = "Proxy to VM ${name}'s sshd";
