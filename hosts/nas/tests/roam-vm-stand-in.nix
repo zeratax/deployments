@@ -62,6 +62,7 @@ in
       serviceConfig = {
         ExecStartPre = "${pkgs.coreutils}/bin/touch /run/shares";
         ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+        ExecStop = "${pkgs.coreutils}/bin/sleep 3"; # they take 8 s to stop
       };
     };
     systemd.services."microvm@" = {

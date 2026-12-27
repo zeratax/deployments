@@ -432,8 +432,13 @@ in
     };
   };
 
-  # Never share the empty directory under the vault's mount point.
-  systemd.services."microvm-virtiofsd@${name}".unitConfig.RequiresMountsFor = [ vault ];
+  systemd.services."microvm-virtiofsd@${name}".unitConfig = {
+    # Never share the empty directory under the vault's mount point.
+    RequiresMountsFor = [ vault ];
+    # The daemons serve one run of the VM. An idle VM's own poweroff is no stop job, so they stayed, the next
+    # start failed on them, and the connection that asked for it was cut; only the second start worked.
+    StopWhenUnneeded = true;
+  };
 
   systemd.services."microvm@${name}" = {
     wants = lib.optional hasRepos "${name}-github-token.service";
