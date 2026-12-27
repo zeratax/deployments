@@ -274,18 +274,18 @@ with subtest("asap: waits only for what the release interrupts; one push when it
     machine.succeed("pkill -f 'sleep 600'")
 
 with subtest("now: held by a hard lock; a stateful package is refused in every lane"):
-    publish(6, F, rel["sw-immich"])
+    publish(6, F, rel["sw-jellyfin"])
     request(8, F, "now")
     machine.succeed("systemctl start restic-backup.service")
     run()
     expect(8, "queued", "waiting for: restic-backup.service (hard lock)")
     machine.succeed("systemctl stop restic-backup.service")
     run()
-    expect(8, "failure", "0.1.6 needs a person (dump first): immich")
+    expect(8, "failure", "0.1.6 needs a person (dump first): jellyfin")
     wait_pushes("manual deploy needed", 1)
     request(9, F, "window")
     run()
-    expect(9, "failure", "0.1.6: needs a person (dump first): immich")
+    expect(9, "failure", "0.1.6: needs a person (dump first): jellyfin")
     assert current() == rel["sw-other"]
 
 with subtest("a now request made after a hand deploy replaces it, whatever is in use"):

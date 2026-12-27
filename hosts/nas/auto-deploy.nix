@@ -15,7 +15,7 @@
 # Every lane holds, and says so, while:
 #   - a hard lock is on: a backup, offsite copy or scrub (busyUnits), another deploy (the lock file);
 #   - the release changes a package whose upgrade needs a person (statefulPackages: one-way DB
-#     migrations, or a docker daemon restart that restarts every container): refused;
+#     migrations without a dump of their own): refused;
 #   - the running system is no release of main (a hand deploy, which a switch would drop), until a
 #     release is that system or an admin asks for `now` after it was activated.
 # A switch that fails (switch-to-configuration exits non-zero, e.g. a unit failed to start), or
@@ -292,11 +292,11 @@ in
     statefulPackages = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [
-        "immich"
-        "paperless-ngx"
-        "postgresql"
+        # Not here: Immich and Paperless dump their database before a new version migrates it
+        # (immich-prepare, paperless-prepare); a postgres major fails the build (assertions in
+        # immich.nix and paperless.nix), a minor needs no dump; docker.service is not restarted by a
+        # switch (docker.nix), a new version starts with the next boot.
         "jellyfin"
-        "docker" # a daemon restart restarts every container
       ];
       description = "Closure names (as `nix store diff-closures` prints them) whose change makes a release need a person: refused in every lane.";
     };

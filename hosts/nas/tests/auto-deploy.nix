@@ -113,9 +113,11 @@ let
     HTTPServer(("127.0.0.1", 18080), Handler).serve_forever()
   '';
 
-  # A stateful package for the refused release: diff-closures prints it as "immich: ∅ → 9.9".
+  # A stateful package for the refused release: diff-closures prints it as "jellyfin: ∅ → 9.9".
   # (A file in bin/, so the system path links it and it lands in the closure.)
-  fakeImmich = pkgs.runCommand "immich-9.9" { } "mkdir -p $out/bin && touch $out/bin/immich-test";
+  fakeJellyfin =
+    pkgs.runCommand "jellyfin-9.9" { }
+      "mkdir -p $out/bin && touch $out/bin/jellyfin-test";
 in
 pkgs.testers.runNixOSTest {
   name = "nas-auto-deploy";
@@ -158,12 +160,12 @@ pkgs.testers.runNixOSTest {
           ];
         };
         # changes a stateful package
-        sw-immich = release {
+        sw-jellyfin = release {
           imports = [
             (mark "pi-roam" "3")
             (mark "unrelated" "2")
           ];
-          environment.systemPackages = [ fakeImmich ];
+          environment.systemPackages = [ fakeJellyfin ];
         };
         # a hand deploy no release is
         hand = release {
