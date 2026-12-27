@@ -225,6 +225,7 @@ pkgs.testers.runNixOSTest {
         onCalendar = "2099-01-01"; # the test starts each run itself
         healthInterface = "eth1";
         vms = [ "testvm" ];
+        statefulPackages = [ "jellyfin" ]; # none on the NAS today; the refusal has to keep working
       };
       # The test starts runs back to back, faster than systemd's default start limit allows.
       systemd.services.nas-auto-deploy.startLimitIntervalSec = 0;

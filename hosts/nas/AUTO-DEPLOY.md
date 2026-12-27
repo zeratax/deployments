@@ -78,9 +78,9 @@ bump PR that `main` has overtaken (someone pushed the bump by hand) is closed by
    release; main would drop it"), and one push says so. It stays on hold until a release is that
    system (merge it) or an admin comments `/deploy now` after it was activated.
 6. **Substitute only** (`max-jobs 0`): nothing is built or evaluated on the NAS.
-7. **Refuses** a release that changes Jellyfin (`statefulPackages`, from `nix store diff-closures`):
-   its database migrates one way and nothing dumps it first. Immich and Paperless go through: they
-   dump their database before a new version starts. A PostgreSQL major already fails the build. It
+7. **Refuses** a release that changes a package in `statefulPackages` (from `nix store diff-closures`):
+   for apps whose database migrates one way with nothing dumping it first. None today. Immich and
+   Paperless dump their database before a new version starts. A PostgreSQL major already fails the build. It
    stays refused until a newer release comes along. The compose stacks under `/volume2/docker` are not part of the
    system closure, so no deploy changes their images.
 8. **What it interrupts:** `switch-to-configuration dry-activate` lists the units a switch would
@@ -109,8 +109,8 @@ itself so it can check the exact path it is about to activate and roll back.
 | an interactive SSH login | a user session on a pseudo-terminal that logind does not count as idle (input within 30 min) | (any) | window only |
 
 A check that fails (an unreadable store, say) counts as in use: the deploy waits and says so. Jellyfin
-streams need no check: `statefulPackages` covers Jellyfin already. Nor does docker: a switch doesn't
-restart its daemon (`docker.nix`). Everything else restarts freely. More checks: `nas.autoDeploy.inUse.<name> = { description; units; windowOnly;
+streams need no check while Jellyfin runs in a container: a switch doesn't restart docker's daemon
+(`docker.nix`). Everything else restarts freely. More checks: `nas.autoDeploy.inUse.<name> = { description; units; windowOnly;
 command; }` (`command` exits 0 when idle, 1 when in use).
 
 `asap` waits only for checks whose units the release restarts or stops. If it waits longer than 30
