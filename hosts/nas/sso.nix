@@ -171,9 +171,23 @@ in
             user = "uid=authelia,ou=people,${baseDn}";
           };
         };
-        access_control.default_policy = "one_factor";
+        access_control = {
+          default_policy = "one_factor";
+          # Authelia hides passkey setup unless some rule asks for a second factor. This name does not
+          # exist; the rule is only there for that.
+          rules = [
+            {
+              domain = "second-factor.abdinghoff.org";
+              policy = "two_factor";
+            }
+          ];
+        };
+        # Whoever has a passkey confirms further ones with it instead of a one-time code.
+        identity_validation.elevated_session.skip_second_factor = true;
         webauthn = {
           enable_passkey_login = true;
+          # Otherwise a passkey login on the page itself is followed by a request for the password.
+          experimental_enable_passkey_uv_two_factors = true;
           display_name = "abdinghoff.org";
           selection_criteria = {
             discoverability = "required"; # a passkey login has no username to look a key up by
