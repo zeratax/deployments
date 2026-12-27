@@ -217,6 +217,12 @@ let
     }
   '';
 
+  ensureCerts = pkgs.writeShellScript "caddy-ensure-certs" ''
+    for host in ${lib.escapeShellArgs (lib.attrNames sites)}; do
+      [ -s "/var/lib/acme/$host/cert.pem" ] || ${config.systemd.package}/bin/systemctl start "acme-$host.service"
+    done
+  '';
+
   # Fails the build if the edge file does not adapt (syntax, unknown directives). Cert files are
   # not loaded by `adapt`, so this works without them.
   checkedEdge =
@@ -386,6 +392,15 @@ in
             # new `caddy reload` talks to the socket, the old process only has :2019).
             RuntimeDirectory = "caddy";
             RuntimeDirectoryMode = "0700";
+            # As root, before the module's own reload. A switch reloads changed units before it starts
+            # new ones, so a new site has no cert file yet and the reload fails (the deployer then
+            # rolls back). Its acme unit puts a placeholder there; the order replaces it and reloads.
+            # The last line is the module's; its list starts with a reset, so it cannot be extended.
+            ExecReload = lib.mkForce [
+              ""
+              "+${ensureCerts}"
+              "${lib.getExe config.services.caddy.package} reload --config /etc/caddy/caddy_config --adapter caddyfile --force"
+            ];
           };
         };
       }
