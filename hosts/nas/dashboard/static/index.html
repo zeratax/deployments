@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <title>NAS</title>
+    <link rel="icon" href="icon.svg" type="image/svg+xml">
+    <link rel="manifest" href="app.webmanifest" crossorigin="use-credentials">
+    <link rel="stylesheet" href="style.css">
+    <script src="app.js" type="module"></script>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1 id="sum">Loading…</h1>
+        <p id="sum2"></p>
+      </div>
+      <dl id="host"></dl>
+    </header>
+    <p id="alert" role="alert" hidden></p>
+    <main>
+      <section aria-label="Traffic">
+        <div class="bar">
+          <div class="seg" id="dir" role="group" aria-label="Direction"></div>
+          <select id="svc" aria-label="Service"></select>
+          <span class="grow"></span>
+          <div class="seg" id="range" role="group" aria-label="Period"></div>
+        </div>
+        <div class="map" id="map">
+          <svg id="svg" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Map of the connections, listed below"></svg>
+          <div class="seg" id="zoom" role="group" aria-label="Map area"></div>
+          <div class="tip" id="tip"></div>
+        </div>
+        <p class="key">
+          <span><i class="in"></i>coming in</span><span><i class="out"></i>going out</span>
+          <span>thicker = more data</span>
+          <span>rough places: <a href="https://db-ip.com" rel="noreferrer">IP Geolocation by DB-IP</a></span>
+        </p>
+        <div id="dest"></div>
+        <p class="note" id="tries"></p>
+      </section>
+      <section aria-label="Services">
+        <div class="bar">
+          <h2>Services</h2>
+          <span class="grow"></span>
+          <select id="sort" aria-label="Order">
+            <option value="group">By group</option>
+            <option value="ram">Most RAM first</option>
+            <option value="cpu">Most CPU first</option>
+          </select>
+        </div>
+        <div id="list"></div>
+        <p class="note">CPU is the share of the whole NAS. RAM is without file cache.</p>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,10 +1,12 @@
 # What the app tests of ../sso.nix share (./sso-immich.nix, ./sso-paperless.nix): made-up secrets, a
-# test certificate, and a Caddy in front of Authelia and of the app.
+# test certificate, and a Caddy in front of Authelia and of the app (`site`: its Caddy site, else a proxy
+# to `port`).
 #   imports = [ (import ./sso-common.nix { inherit pkgs; app = "photos.abdinghoff.org"; port = 2283; }) ];
 {
   pkgs,
   app,
-  port,
+  port ? null,
+  site ? "reverse_proxy 127.0.0.1:${toString port}",
   appSecrets ? { },
 }:
 let
@@ -55,7 +57,7 @@ in
       }
       https://${app} {
         tls ${cert}/cert.pem ${cert}/key.pem
-        reverse_proxy 127.0.0.1:${toString port}
+        ${site}
       }
     '';
   };

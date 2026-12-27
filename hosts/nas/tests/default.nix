@@ -41,6 +41,11 @@
   sso-immich = import ./sso-immich.nix { inherit pkgs inputs; };
   # sso-paperless.nix: the same for Paperless, where people link their account once.
   sso-paperless = import ./sso-paperless.nix { inherit pkgs inputs; };
+  # The dashboard's logic: connection table, attribution, sums, health, refusals (no VM).
+  dashboard-unit = import ../dashboard-test.nix { inherit pkgs; };
+  # dashboard.nix for real: login through Authelia, start/stop/restart of units, user units and containers,
+  # and whose connection is whose, also inside a VPN container's network.
+  dashboard = import ./dashboard.nix { inherit pkgs inputs; };
   # security-watch-scan.nix with a stand-in for collect.py: request, result, and every refusal.
   security-watch-scan = import ./security-watch-scan.nix { inherit pkgs; };
   # roam/vm.nix: a deploy restarts a VM while Roam keeps reconnecting to it.

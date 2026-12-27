@@ -57,6 +57,10 @@ let
     "fd7a:115c:a1e0::/48"
   ];
 
+  # Browsers send Authelia's cookie (sso.nix, all of abdinghoff.org) to every site under that name. Only
+  # the sites with `login` get it: an app that had it could use the others as that person.
+  dropLogin = ''request_header Cookie "authelia_session=[^;]*;? ?" ""'';
+
   robots = "noindex,nofollow,nosnippet,noarchive,notranslate,noimageindex";
 
   # Every public route of Traefik (14 routers, 9 of them public, see the runbook), plus Home
@@ -104,8 +108,18 @@ let
     # Authelia's login page (sso.nix).
     "auth.abdinghoff.org" = {
       zone = "abdinghoff";
+      login = true;
       proxy = "reverse_proxy 127.0.0.1:9091";
       extra = ''header X-Robots-Tag "${robots}"'';
+    };
+    # The dashboard (dashboard.nix), LAN and tailnet only and behind Authelia.
+    "nas.internal.abdinghoff.org" = {
+      zone = "abdinghoff";
+      login = true;
+      proxy = import ./dashboard/site.nix {
+        inherit lib;
+        allow = localOnly;
+      };
     };
     "dav.abdinghoff.org" = {
       zone = "abdinghoff";
@@ -155,6 +169,7 @@ let
       	@brotli header_regexp Content-Encoding (?i)br
       	respond @brotli 403
     ''}	${s.extra or ""}
+    ${lib.optionalString (!(s.login or false)) "	${dropLogin}"}
     	${s.proxy}
     }
   '';
@@ -182,6 +197,7 @@ let
     	tls ${certDir "smart.abdinghoff.org"}/cert.pem ${certDir "smart.abdinghoff.org"}/key.pem
     	import edge_log smart-8123
     	header >Strict-Transport-Security "max-age=${toString cfg.hstsMaxAge}"
+    	${dropLogin}
     	${sites."smart.abdinghoff.org".proxy}
     }
 
