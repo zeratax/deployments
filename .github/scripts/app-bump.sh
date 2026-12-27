@@ -2,7 +2,8 @@
 # Bump an app's flake input to the newest commit of its main and, if every check holds, merge the bump.
 # Run by ../workflows/app-bump.yml, which says why this is safe; by hand: DRY_RUN=1 (see the end).
 #
-#   plan     anything new on the app's main? Its CI green? Who merged each new commit?
+#   plan     anything new on the app's main? Its CI green? Did an admin approve or merge each new commit?
+#            Nothing new: close a bump PR that main has overtaken.
 #   lock     nix flake update <input>, and check that only that input's part of flake.lock changed
 #   publish  push bump/<input>, open or update its PR (with the upstream lane's label), merge if allowed
 #
@@ -31,6 +32,36 @@ is_app_admin() {
   local permission
   permission=$(app_api "repos/$APP_REPO/collaborators/$1/permission" --jq .permission 2> /dev/null || true)
   [ "$permission" = admin ]
+}
+# admin_approved NUMBER SHA: an admin of the app approved exactly the commit that was merged, and that is
+# their last word. With auto-merge GitHub names whoever turned it on as the merger, which is the agent
+# that opened the PR.
+admin_approved() {
+  local login reviews
+  reviews=$(app_api --paginate "repos/$APP_REPO/pulls/$1/reviews" | jq -s 'add // []')
+  while read -r login; do
+    if [ -n "$login" ] && is_app_admin "$login"; then return 0; fi
+  done < <(jq -r --arg sha "$2" '
+    map(select(.user.login != null and (.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))))
+    | group_by(.user.login) | map(max_by(.submitted_at))
+    | .[] | select(.state == "APPROVED" and .commit_id == $sha) | .user.login' <<< "$reviews")
+  return 1
+}
+# close_overtaken: main already has the app's newest commit, so an open bump PR (by hand: a push to main
+# instead of its merge) has nothing left to do and would only conflict.
+close_overtaken() {
+  local n
+  n=$(api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$branch" --jq '.[0].number // empty')
+  [ -n "$n" ] || return 0
+  if [ -n "${DRY_RUN:-}" ]; then
+    note "Dry run: would close #$n, $base already has ${1:0:7}"
+    return
+  fi
+  api "repos/$REPO/issues/$n/comments" \
+    -f body="\`$base\` already has \`$INPUT\` at \`${1:0:7}\`, the newest commit, so there is nothing left to bump." > /dev/null
+  api -X PATCH "repos/$REPO/pulls/$n" -f state=closed > /dev/null
+  api -X DELETE "repos/$REPO/git/refs/heads/$branch" > /dev/null || true
+  note "Closed #$n: $base already has ${1:0:7}"
 }
 lane_rank() {
   case $1 in
@@ -73,6 +104,7 @@ plan() {
   [[ $head =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no head commit for $APP_REPO $ref: '$head'"; exit 1; }
   if [ "$head" = "$locked" ]; then
     note "$INPUT is up to date (${head:0:7})"
+    close_overtaken "$head"
     return
   fi
 
@@ -106,7 +138,7 @@ plan() {
   fi
 
   # Every commit on the app's main since the locked one, along first parents (the merge commits; a
-  # rebase merge adds several), must belong to a merged PR that an admin of the app merged.
+  # rebase merge adds several), must belong to a merged PR that an admin of the app approved or merged.
   cmp=$(app_api "repos/$APP_REPO/compare/$locked...$head")
   chain='[]'
   if [ "$(jq -r .status <<< "$cmp")" != ahead ]; then
@@ -141,9 +173,9 @@ plan() {
     prs+=("$n")
     pr=$(app_api "repos/$APP_REPO/pulls/$n")
     by=$(jq -r '.merged_by.login // empty' <<< "$pr")
-    if [ -z "$by" ] || ! is_app_admin "$by"; then
+    if { [ -z "$by" ] || ! is_app_admin "$by"; } && ! admin_approved "$n" "$(jq -r .head.sha <<< "$pr")"; then
       auto=false
-      why+=("PR #$n was merged by ${by:-nobody known}, who is no admin of $APP_REPO")
+      why+=("no admin of $APP_REPO approved the merged commit of PR #$n or merged it (${by:-nobody known} did)")
     fi
     # The bump carries the upstream lanes: now over window over asap, as the deployer ranks them.
     l=$(upstream_lane "$n" "$(jq -c '[.labels[].name]' <<< "$pr")")
@@ -215,7 +247,7 @@ publish() {
     echo "- **NAS build:** passes with this lock (${GITHUB_SERVER_URL:-https://github.com}/$REPO/actions/runs/${GITHUB_RUN_ID:-0})."
     echo "- **flake.lock:** only \`$INPUT\`'s own entries change."
     if [ "$auto" = true ]; then
-      echo "- **Upstream:** every new commit on its main came from a PR that an admin merged."
+      echo "- **Upstream:** every new commit on its main came from a PR that an admin approved or merged."
     else
       printf -- '- **Upstream:** %s.\n' "${why[@]:0:10}"
       [ "${#why[@]}" -le 10 ] || echo "- **Upstream:** and $((${#why[@]} - 10)) more like these (see the run)."

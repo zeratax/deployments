@@ -1,0 +1,6 @@
+rules:
+  dangerous-triggers:
+    ignore:
+      # issue_comment for `/deploy`: runs main's own workflow, checks that the commenter is an admin,
+      # never checks out PR code.
+      - deploy-request.yml
