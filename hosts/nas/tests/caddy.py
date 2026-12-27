@@ -85,6 +85,13 @@ with subtest("open the gate (the window's step): 80/443/8083/8123 on IPv4 and IP
         out = nas.succeed("ss -tlnH")
         assert f"*:{p} " in out or f"[::]:{p} " in out, (p, out)
 
+with subtest("a site added by a deploy: Caddy's reload comes before its acme unit ran, and still works"):
+    # switch-to-configuration reloads changed units before it starts new ones.
+    nas.succeed("systemctl stop acme-auth.abdinghoff.org.service && mv /var/lib/acme/auth.abdinghoff.org /tmp/auth-cert")
+    nas.succeed("systemctl reload caddy")
+    nas.succeed("test -s /var/lib/acme/auth.abdinghoff.org/cert.pem")
+    nas.succeed("rm -rf /var/lib/acme/auth.abdinghoff.org && mv /tmp/auth-cert /var/lib/acme/auth.abdinghoff.org && systemctl reload caddy")
+
 with subtest("every route: right backend, Host kept, real client IP, https, HSTS, valid cert"):
     for h, port in SITES.items():
         hdr = wan(f"-D - -o /tmp/body https://{h}/x?y=1", h)
