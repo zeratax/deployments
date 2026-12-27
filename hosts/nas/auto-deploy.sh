@@ -432,6 +432,7 @@ rm -f "$state/realise-warned"
 
 diff=$(nix --extra-experimental-features nix-command store diff-closures "$cur" "$new" 2>&1 || true)
 printf '%s\n' "$diff"
+migrating=$(printf '%s\n' "$diff" | grep -E "$migrating_re" | cut -d: -f1 | sort -u | paste -sd, || true)
 stateful=$(printf '%s\n' "$diff" | grep -E "$stateful_re" | cut -d: -f1 | sort -u | paste -sd, || true)
 if [ -n "$stateful" ]; then
   printf '%s\n%s\n' "$new" "needs a person (dump first): $stateful" > "$state/refused"
@@ -514,10 +515,21 @@ for _ in $(seq 120); do
   sleep 1
 done
 problem=""
-[ "$rc" -eq 0 ] || problem="switch-to-configuration exited $rc"
 systemctl is-active --quiet sshd.service || problem="${problem:+$problem; }sshd is not active"
 ip -4 -o addr show dev "$health_interface" | grep -q ' inet ' \
   || problem="${problem:+$problem; }$health_interface has no IPv4 address"
+
+# A unit failed, but the box is reachable and a database may be migrated already: the old version could
+# not read it. Stay on the new release and ask for a person.
+if [ -z "$problem" ] && [ "$rc" -ne 0 ] && [ -n "$migrating" ]; then
+  failed=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | paste -sd' ')
+  finish_all failure "running $new_version, but the switch exited $rc; not rolled back ($migrating may have migrated)" \
+    "${covered[@]}"
+  notify "switched with errors" \
+    "$new_version is running, but the switch exited $rc. Not rolled back, because $migrating may have migrated its database. Failed units: ${failed:-none} ${prs}"
+  exit 0
+fi
+[ "$rc" -eq 0 ] || problem="${problem:+$problem; }switch-to-configuration exited $rc"
 
 if [ -n "$problem" ]; then
   nix-env --profile /nix/var/nix/profiles/system --set "$cur"

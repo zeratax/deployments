@@ -160,6 +160,7 @@ let
       lookback=${toString cfg.lookback}
       checks_file=${checksFile}
       stateful_re=${lib.escapeShellArg "^(${lib.concatStringsSep "|" cfg.statefulPackages}):"}
+      migrating_re=${lib.escapeShellArg "^(${lib.concatStringsSep "|" cfg.migratingPackages}):"}
       notify_cmd=${lib.escapeShellArg config.nas.notify.command}
       busy_units=(${lib.escapeShellArgs cfg.busyUnits})
       health_interface=${lib.escapeShellArg cfg.healthInterface}
@@ -299,6 +300,14 @@ in
         "jellyfin"
       ];
       description = "Closure names (as `nix store diff-closures` prints them) whose change makes a release need a person: refused in every lane.";
+    };
+    migratingPackages = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [
+        "immich"
+        "paperless-ngx"
+      ];
+      description = "Closure names whose new version migrates its database on the first start. Once a release that changes one is running, a failed unit doesn't roll it back: the old version can't read the migrated database. Losing sshd or the network still does.";
     };
     vms = lib.mkOption {
       type = lib.types.listOf lib.types.str;

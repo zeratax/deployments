@@ -91,7 +91,9 @@ bump PR that `main` has overtaken (someone pushed the bump by hand) is closed by
     `switch`: sets the system profile, switches, waits for queued jobs, and rolls back to the running
     generation (`--set` to it, not "previous generation") if `switch-to-configuration` failed (it
     exits non-zero when a unit fails to start), sshd is down or `lan0` (`healthInterface`) has no
-    IPv4 address. A push either
+    IPv4 address. One exception: a release that changes Immich or Paperless (`migratingPackages`)
+    stays when only a unit failed, because the old version can't read a migrated database; the push
+    names the failed units. A push either
     way, and a reminder when the kernel changed (a switch does not reboot).
 
 `fh apply nixos` does resolve, realise, profile and switch in one command; the deployer runs the steps
