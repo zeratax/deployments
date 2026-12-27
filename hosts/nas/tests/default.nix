@@ -41,6 +41,8 @@
   security-watch-scan = import ./security-watch-scan.nix { inherit pkgs; };
   # roam/vm.nix: a deploy restarts a VM while Roam keeps reconnecting to it.
   roam-vm-switch = import ./roam-vm-switch.nix { inherit pkgs; };
+  # roam/vm.nix: a VM that hangs at its start is killed and started again.
+  roam-vm-hung = import ./roam-vm-hung.nix { inherit pkgs; };
   # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on
   # RAM COW overlays, NIC naming, watchdog arming, dead-man and thermal-guard reboots.
   dryrun = import ../dryrun/test.nix { inherit pkgs inputs; };
