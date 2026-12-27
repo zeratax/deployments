@@ -9,15 +9,9 @@
     # overlay along, and bumping those must not move the NAS. Same branch, separate pin.
     nixpkgs-nas.url = "github:NixOS/nixpkgs/nixos-unstable";
     # Only the Gotenberg 8 recipe (hosts/nas/paperless.nix), built with nixpkgs-nas: Gotenberg 9
-    # renamed the `pdfa` form field Paperless 3.5 still sends. Drop once Paperless speaks 9.
+    # renamed the `pdfa` form field Paperless still sends. Drop once Paperless speaks 9.
     nixpkgs-gotenberg8 = {
       url = "github:NixOS/nixpkgs/f4a03c008967841f2a0b3cb7c436fc6fc31671f6";
-      flake = false;
-    };
-    # Immich 4, package and NixOS module (hosts/nas/immich.nix), before nixpkgs-nas has it: a
-    # nixos-unstable-small commit, so Hydra has built it. Drop once nixpkgs-nas reaches 4.x.
-    nixpkgs-immich = {
-      url = "github:NixOS/nixpkgs/ffe81c1c3387509a8f9d2062a62847df3b723caf";
       flake = false;
     };
     nixos-hardware.url = "github:NixOS/nixos-hardware/master";

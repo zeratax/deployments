@@ -50,6 +50,7 @@ let
   envFile = config.sops.secrets."paperless-env".path;
   tikaPort = 9998;
   gotenbergPort = 3011;
+  dumpDir = "/var/lib/paperless-dumps"; # root's; the three newest before-an-upgrade dumps
   units = [
     "paperless-scheduler"
     "paperless-task-queue"
@@ -70,6 +71,8 @@ let
         pkgs.findutils
         pkgs.gnugrep
         pkgs.acl
+        pkgs.util-linux
+        config.services.postgresql.package
       ]
     }
     # Never with a key the module made up: it must be the container's (PAPERLESS-CUTOVER.md).
@@ -86,18 +89,35 @@ let
     setfacl -n -m u:paperless:--x ${share}
     find ${cfg.consumptionDir} -xdev -type d -exec setfacl -n -m u:paperless:rwx,d:u:paperless:rwx {} +
     find ${cfg.consumptionDir} -xdev -type f -exec setfacl -n -m u:paperless:rw- {} +
+
+    # A new version migrates the database, and the old one can't read it afterwards: dump it first (the
+    # way back: that dump and the old package). The module notes the last migrated version in
+    # src-version; none yet = nothing to save. Kept once made, so a retry after a half-done migration
+    # doesn't replace the good dump. src-version is paperless' file: only a version gets into the name.
+    was=$(head -c 32 ${cfg.dataDir}/src-version 2>/dev/null || true)
+    if [[ $was =~ ^[0-9]+(\.[0-9]+)+$ ]] && [ "$was" != ${cfg.package.version} ]; then
+      dump=${dumpDir}/paperless-$was-to-${cfg.package.version}.dump
+      if [ ! -s "$dump" ]; then
+        install -d -m 0700 ${dumpDir}
+        runuser -u postgres -- pg_dump -h /run/postgresql -Fc paperless >"$dump.part" \
+          || { echo "no dump of the database before $was -> ${cfg.package.version}, refusing to start" >&2; exit 1; }
+        mv "$dump.part" "$dump"
+        echo "database dumped before $was -> ${cfg.package.version}: $dump"
+      fi
+      find ${dumpDir} -name 'paperless-*.dump' -printf '%T@ %p\n' | sort -rn | tail -n +4 | cut -d' ' -f2- | xargs -r rm --
+    fi
   '';
 in
 {
   imports = [ ./notify.nix ];
 
-  # A nixpkgs bump must not silently upgrade Paperless (one-way Django migrations) or the postgres
-  # major. Dump first, then bump this deliberately. brotli: paperless.abdinghoff.org left
-  # brotli-block.yml on the strength of it (CVE-2026-111497, fixed in 1.2.1).
+  # Paperless itself may move with nixpkgs: paperless-prepare dumps the database before a new version
+  # migrates it. A postgres major can't: it needs its own dump and restore. brotli:
+  # paperless.abdinghoff.org left brotli-block.yml on the strength of it (CVE-2026-111497, fixed in 1.2.1).
   assertions = [
     {
-      assertion = cfg.package.version == "3.5.1" && config.services.postgresql.package.psqlSchema == "18";
-      message = "Paperless/postgres changed: dump first, then bump this deliberately (PAPERLESS-CUTOVER.md).";
+      assertion = config.services.postgresql.package.psqlSchema == "18";
+      message = "The postgres major changed: dump and restore first (PAPERLESS-CUTOVER.md).";
     }
     {
       assertion = lib.versionAtLeast cfg.package.python.pkgs.brotli.version "1.2.1";
@@ -187,7 +207,7 @@ in
   # docker-compose.sqlite-tika.yml), minus Tika.
   services.gotenberg = {
     enable = true;
-    # Gotenberg 8: 9 rejects the `pdfa` field Paperless 3.5.1 sends on every office conversion (400,
+    # Gotenberg 8: 9 rejects the `pdfa` field Paperless sends on every office conversion (400,
     # caught by tests/paperless.py). The 8.36.0 recipe, built against today's chromium/libreoffice.
     package = pkgs.callPackage "${inputs.nixpkgs-gotenberg8}/pkgs/by-name/go/gotenberg/package.nix" {
       buildGo126Module = pkgs.buildGoModule;
@@ -257,18 +277,21 @@ in
     }))
     {
       paperless-prepare = {
-        description = "Paperless: secret key, media owner and share ACLs before a start";
+        description = "Paperless: secret key, media owner, share ACLs and a dump before an upgrade";
         onFailure = [ config.nas.notify.onFailure ];
         after = [
           poolMount
           "nas-roots-volume1.service"
+          "postgresql.target"
         ];
+        requires = [ "postgresql.target" ];
         requisite = [ poolMount ];
         unitConfig = {
           ConditionPathExists = restoredStamp;
           AssertPathIsMountPoint = "/volume1";
         };
         serviceConfig = {
+          TimeoutStartSec = "15min"; # the dump
           Type = "oneshot";
           ExecStart = prepare;
         };
