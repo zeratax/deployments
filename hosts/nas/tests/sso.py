@@ -1,5 +1,6 @@
 # Test script for ./sso.nix (NixOS VM test driver; `nas` and `subtest` are globals).
 import json
+import re
 
 BASE = "dc=abdinghoff,dc=org"
 ADMIN = "admin-password-for-the-test"
@@ -68,6 +69,38 @@ with subtest("a person made on LLDAP's page logs in to Authelia; a wrong passwor
     assert state["data"]["username"] == "alice" and state["data"]["authentication_level"] == 1, state
     code, out = ldap("authelia", BIND, "(&(uid=alice)(memberOf=cn=photos,ou=groups," + BASE + "))")
     assert "uid: alice" in out, out
+
+with subtest("one factor opens an app, and the signed-in person can start adding a passkey"):
+    session = cookie.split(": ", 1)[1].split(";")[0]
+
+    def portal(method, path, body=None):
+        """A request as the signed-in browser sends it: Authelia renews the cookie at some steps."""
+        global session
+        data = f"-d '{json.dumps(body)}'" if body else ""
+        out = nas.succeed(
+            f"curl -s -o /tmp/body -D /tmp/headers -w '%{{http_code}}' -X {method} -H 'Cookie: {session}' "
+            "-H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: auth.abdinghoff.org' -H 'Content-Type: application/json' "
+            f"-H 'Origin: https://auth.abdinghoff.org' {data} http://127.0.0.1:9091/api/{path}")
+        renewed = re.findall(r"(?im)^set-cookie: (authelia_session=[^;]+)", nas.succeed("cat /tmp/headers"))
+        session = renewed[0] if renewed else session
+        return out, nas.succeed("cat /tmp/body")
+
+    code = nas.succeed(
+        "curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Method: GET' -H 'X-Forwarded-Proto: https' "
+        "-H 'X-Forwarded-Host: photos.abdinghoff.org' -H 'X-Forwarded-Uri: /' "
+        f"-H 'Cookie: {session}' http://127.0.0.1:9091/api/authz/forward-auth")
+    assert code == "200", code
+    code, body = portal("GET", "configuration")
+    assert json.loads(body)["data"]["available_methods"] == ["webauthn"], body
+    register = ("PUT", "secondfactor/webauthn/credential/register", {"description": "key"})
+    assert portal(*register)[0] == "403"  # not before the one-time code
+    assert portal("POST", "user/session/elevation")[0] == "200"
+    note = nas.succeed("cat /var/lib/authelia-main/notification.txt")
+    codes = re.findall(r"^\s*([A-Z0-9]{8})\s*$", note, re.M)
+    assert len(codes) == 1, note
+    assert portal("PUT", "user/session/elevation", {"otc": codes[0]})[0] == "200"
+    code, body = portal(*register)
+    assert code == "200" and "abdinghoff.org" in body, (code, body)
 
 with subtest("no secret in the store paths of the units, none in the journal"):
     for s in (ADMIN, BIND, "key-seed-for-the-test", "authelia-storage-for-the-test"):
