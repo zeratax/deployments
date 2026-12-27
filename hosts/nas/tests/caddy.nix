@@ -278,7 +278,7 @@ pkgs.testers.runNixOSTest {
         systemd.services.backends = {
           wantedBy = [ "multi-user.target" ];
           before = [ "caddy.service" ];
-          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 127.0.0.1 8096 8989 7878 5055 2283 28981 5232 8082:${tlsFixtures}/zellij.pem:${tlsFixtures}/zellij.key";
+          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 127.0.0.1 8096 8989 7878 5055 2283 28981 5232 9091 17170 8082:${tlsFixtures}/zellij.pem:${tlsFixtures}/zellij.key";
         };
 
         environment.systemPackages = [

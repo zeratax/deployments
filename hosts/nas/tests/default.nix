@@ -35,6 +35,8 @@
   # Caddy + CrowdSec native (STAGE-B row 3): fake ACME (pebble) DNS-01 with the per-zone tokens,
   # the edge gate, every route, Home Assistant over verified TLS, :80, zellij, the firewall bouncer.
   caddy = import ./caddy.nix { inherit pkgs inputs; };
+  # sso.nix: LLDAP + Authelia, provisioning, a real login, restarts.
+  sso = import ./sso.nix { inherit pkgs inputs; };
   # security-watch-scan.nix with a stand-in for collect.py: request, result, and every refusal.
   security-watch-scan = import ./security-watch-scan.nix { inherit pkgs; };
   # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on

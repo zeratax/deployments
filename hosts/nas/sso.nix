@@ -1,0 +1,245 @@
+# One account per person: LLDAP is the directory (users, passwords, groups), Authelia the login page
+# at https://auth.abdinghoff.org that checks passwords against it. Both are the nixpkgs modules.
+# This module only adds the two services: no app uses them yet, no existing login changes.
+#
+# - LLDAP listens on loopback only: LDAP on 3890, its web page on 17170. The page (create people,
+#   set passwords, put people into groups) is http://<nas>:8084 for the LAN and the tailnet, through
+#   caddy.nix. That hop is plain HTTP like the other LAN pages; `ssh -L 17170:127.0.0.1:17170`
+#   avoids it.
+# - People are made by hand on that page, never here (this repo is public). `lldap-provision` makes
+#   what the config relies on: the groups below, and Authelia's own login, read-only.
+# - The admin login is `admin`, its password `lldap-admin-password` in secrets/sso.yaml. The config
+#   wins: a password changed on the page is reset at the next start.
+# - Authelia: password or passkey, one factor. No mail server, so password resets happen on LLDAP's
+#   page and Authelia neither resets nor changes passwords. Adding a passkey asks for a one-time code
+#   that Authelia writes to /var/lib/authelia-main/notification.txt (root reads it).
+# - OIDC is not configured yet: Authelia refuses a provider without clients. The first app brings it.
+# - Backups: both SQLite databases are dumped by backup/backup.sh. LLDAP's passwords also need
+#   `lldap-key-seed`, Authelia's database `authelia-storage-key`: never change either.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.nas.sso;
+  baseDn = "dc=abdinghoff,dc=org";
+  ldapPort = 3890;
+  httpPort = 17170;
+  stateDir = "/var/lib/authelia-main";
+
+  secretNames = [
+    "lldap-admin-password"
+    "lldap-jwt"
+    "lldap-key-seed"
+    "lldap-authelia-password"
+    "authelia-jwt"
+    "authelia-storage-key"
+  ];
+  secret = name: "${cfg.secretsDir}/${name}";
+
+  # Idempotent. Passwords travel by stdin and environment, never on a command line.
+  provision = pkgs.writeShellApplication {
+    name = "lldap-provision";
+    excludeShellChecks = [ "SC2016" ]; # $n, $u, $g are GraphQL variables
+    runtimeInputs = [
+      pkgs.curl
+      pkgs.jq
+      config.services.lldap.package
+    ];
+    text = ''
+      url=http://127.0.0.1:${toString httpPort}
+      # login <user> <credential file>: prints a token.
+      login() {
+        jq -n --arg u "$1" --rawfile p "$CREDENTIALS_DIRECTORY/$2" '{username: $u, password: ($p | rtrimstr("\n"))}' \
+          | curl -fsS --retry 30 --retry-delay 1 --retry-connrefused -H 'Content-Type: application/json' -d @- "$url/auth/simple/login" \
+          | jq -er .token
+      }
+      token=$(login admin admin)
+
+      # gql <query> <variables as JSON>: prints .data, fails on any GraphQL error.
+      gql() {
+        jq -n --arg q "$1" --argjson v "$2" '{query: $q, variables: $v}' \
+          | curl -fsS -H 'Content-Type: application/json' -H @<(printf 'Authorization: Bearer %s' "$token") -d @- "$url/api/graphql" \
+          | jq -e 'if .errors then error(.errors | tostring) else .data end'
+      }
+
+      groups=$(gql '{ groups { id displayName } }' '{}')
+      for g in ${lib.escapeShellArgs cfg.groups}; do
+        if ! jq -e --arg g "$g" 'any(.groups[]; .displayName == $g)' >/dev/null <<<"$groups"; then
+          gql 'mutation($n: String!) { createGroup(name: $n) { id } }' "$(jq -n --arg n "$g" '{n: $n}')" >/dev/null
+          echo "group $g created"
+        fi
+      done
+
+      users=$(gql '{ users { id groups { displayName } } }' '{}')
+      if ! jq -e 'any(.users[]; .id == "authelia")' >/dev/null <<<"$users"; then
+        gql 'mutation($u: CreateUserInput!) { createUser(user: $u) { id } }' \
+          '{"u": {"id": "authelia", "email": "authelia@localhost", "displayName": "Authelia (service)"}}' >/dev/null
+        echo "user authelia created"
+      fi
+      if ! jq -e 'any(.users[]; .id == "authelia" and any(.groups[]; .displayName == "lldap_strict_readonly"))' >/dev/null <<<"$users"; then
+        id=$(jq -er '.groups[] | select(.displayName == "lldap_strict_readonly") | .id' <<<"$groups")
+        gql 'mutation($g: Int!) { addUserToGroup(userId: "authelia", groupId: $g) { ok } }' "{\"g\": $id}" >/dev/null
+      fi
+      # Only when Authelia's login does not work yet: the tool takes its token on the command line.
+      if ! login authelia authelia >/dev/null 2>&1; then
+        LLDAP_USER_PASSWORD=$(cat "$CREDENTIALS_DIRECTORY/authelia") \
+          lldap_set_password --base-url "$url" --token "$token" --username authelia >/dev/null
+        echo "password of authelia set"
+      fi
+    '';
+  };
+in
+{
+  imports = [ ./notify.nix ];
+
+  options.nas.sso = {
+    groups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [
+        "jellyfin"
+        "photos"
+        "paperless"
+        "admin"
+      ];
+      description = "LLDAP groups that decide who may use which app. Removing one here does not delete it.";
+    };
+    useSops = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Take the secrets from sops (off only in the VM test).";
+    };
+    secretsDir = lib.mkOption {
+      type = lib.types.str;
+      default = "/run/secrets";
+      description = "Directory with one file per secret.";
+    };
+  };
+
+  config = {
+    # root:root 0400, handed to the units through LoadCredential=.
+    sops.secrets = lib.mkIf cfg.useSops (
+      lib.genAttrs secretNames (_: {
+        sopsFile = ./secrets/sso.yaml;
+      })
+    );
+
+    services.lldap = {
+      enable = true;
+      settings = {
+        ldap_host = "127.0.0.1";
+        ldap_port = ldapPort;
+        http_host = "127.0.0.1";
+        http_port = httpPort;
+        http_url = "http://192.168.178.161:8084";
+        ldap_base_dn = baseDn;
+        ldap_user_dn = "admin";
+        ldap_user_email = "admin@localhost";
+        force_ldap_user_pass_reset = "always";
+        key_file = ""; # the key comes from the seed
+      };
+      environment = {
+        LLDAP_LDAP_USER_PASS_FILE = "%d/admin";
+        LLDAP_JWT_SECRET_FILE = "%d/jwt";
+        LLDAP_KEY_SEED_FILE = "%d/key-seed";
+      };
+    };
+
+    services.authelia.instances.main = {
+      enable = true;
+      secrets = {
+        jwtSecretFile = secret "authelia-jwt";
+        storageEncryptionKeyFile = secret "authelia-storage-key";
+      };
+      environmentVariables.AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE = "%d/ldapPassword";
+      settings = {
+        theme = "auto";
+        log = {
+          level = "info";
+          format = "text";
+        };
+        server.address = "tcp://127.0.0.1:9091/";
+        authentication_backend = {
+          password_reset.disable = true;
+          password_change.disable = true;
+          ldap = {
+            implementation = "lldap";
+            address = "ldap://127.0.0.1:${toString ldapPort}";
+            base_dn = baseDn;
+            user = "uid=authelia,ou=people,${baseDn}";
+          };
+        };
+        access_control.default_policy = "one_factor";
+        webauthn = {
+          enable_passkey_login = true;
+          display_name = "abdinghoff.org";
+          selection_criteria = {
+            discoverability = "required"; # a passkey login has no username to look a key up by
+            user_verification = "preferred";
+          };
+        };
+        totp.disable = true;
+        session.cookies = [
+          {
+            domain = "abdinghoff.org";
+            authelia_url = "https://auth.abdinghoff.org";
+          }
+        ];
+        storage.local.path = "${stateDir}/db.sqlite3";
+        notifier.filesystem.filename = "${stateDir}/notification.txt";
+        ntp.disable_failure = true; # logins must not depend on an NTP server at start
+      };
+    };
+
+    # Fixed ids, as for the other services (users.nix): the allocator must not hand them out.
+    users.users.authelia-main.uid = 1130;
+    users.groups.authelia-main.gid = 1130;
+
+    systemd.services = {
+      lldap = {
+        onFailure = [ config.nas.notify.onFailure ];
+        serviceConfig = {
+          LoadCredential = [
+            "admin:${secret "lldap-admin-password"}"
+            "jwt:${secret "lldap-jwt"}"
+            "key-seed:${secret "lldap-key-seed"}"
+          ];
+          Restart = "on-failure";
+          RestartSec = 5;
+          RestartMode = "direct";
+        };
+      };
+
+      lldap-provision = {
+        description = "LLDAP groups and Authelia's read-only login";
+        wantedBy = [ "multi-user.target" ];
+        requires = [ "lldap.service" ];
+        after = [ "lldap.service" ];
+        onFailure = [ config.nas.notify.onFailure ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = lib.getExe provision;
+          DynamicUser = true;
+          LoadCredential = [
+            "admin:${secret "lldap-admin-password"}"
+            "authelia:${secret "lldap-authelia-password"}"
+          ];
+          TimeoutStartSec = 120;
+        };
+      };
+
+      authelia-main = {
+        wants = [ "lldap-provision.service" ];
+        after = [ "lldap-provision.service" ];
+        onFailure = [ config.nas.notify.onFailure ];
+        serviceConfig = {
+          LoadCredential = [ "ldapPassword:${secret "lldap-authelia-password"}" ];
+          RestartMode = "direct"; # one push when it gives up, not one per retry
+        };
+      };
+    };
+  };
+}

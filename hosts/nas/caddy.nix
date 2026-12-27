@@ -101,6 +101,12 @@ let
       zone = "abdinghoff";
       proxy = "reverse_proxy 127.0.0.1:${toString config.services.paperless.port}";
     };
+    # Authelia's login page (sso.nix). DNS: a CNAME to roam.abdinghoff.org, which ddns.nix keeps current.
+    "auth.abdinghoff.org" = {
+      zone = "abdinghoff";
+      proxy = "reverse_proxy 127.0.0.1:9091";
+      extra = ''header X-Robots-Tag "${robots}"'';
+    };
     "dav.abdinghoff.org" = {
       zone = "abdinghoff";
       proxy = "reverse_proxy 127.0.0.1:5232";
@@ -136,6 +142,7 @@ let
     "smart-8123"
     "http"
     "zellij"
+    "lldap"
   ];
 
   site = host: s: ''
@@ -195,6 +202,16 @@ let
     				tls_insecure_skip_verify
     			}
     		}
+    	}
+    	respond 403
+    }
+
+    # LLDAP's page (sso.nix: people, passwords, groups), LAN and tailnet only.
+    http://:8084 {
+    	import edge_log lldap
+    	@local remote_ip ${lib.concatStringsSep " " localOnly}
+    	handle @local {
+    		reverse_proxy 127.0.0.1:17170
     	}
     	respond 403
     }
@@ -426,6 +443,7 @@ in
       80
       443
       8083
+      8084 # LLDAP's page (the site answers 403 outside the LAN and the tailnet)
       8123 # Home Assistant through the edge (see the :8123 site)
     ];
   };

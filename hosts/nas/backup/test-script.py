@@ -246,6 +246,8 @@ with subtest("fake NAS layout on mounted pools"):
             "/volume2/docker/arr-stack/prowlarr/prowlarr.db",
             "/volume2/docker/arr-stack/jellyseerr/db/db.sqlite3",
             "/var/lib/pi-roam/.local/share/pi/pis/default/server/store.sqlite",
+            "/var/lib/lldap/users.db",
+            "/var/lib/authelia-main/db.sqlite3",
         ):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             d = sqlite3.connect(path)
@@ -382,7 +384,7 @@ with subtest("first run: mounts the USB itself, both path groups, host NAS"):
     )
     machine.succeed(f"cat > /tmp/check-dumps.py <<'EOF'\n{check}\nEOF")
     names = ["archiver", "patreon-dl", "jellyfin", "jellyfin-playback-reporting"]
-    names += ["sonarr", "radarr", "prowlarr", "jellyseerr", "pi-roam"]
+    names += ["sonarr", "radarr", "prowlarr", "jellyseerr", "pi-roam", "lldap", "authelia"]
     got = json.loads(machine.succeed("python3 /tmp/check-dumps.py " + " ".join(names)))
     assert got["jellyfin"] == ["delete", "ok", "jellyfin-in-wal"], got  # the row that was only in the -wal
     assert got["patreon-dl"][2] == "/volume1/Archive/stuff/patreon/.patreon-dl/db.sqlite", got

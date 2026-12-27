@@ -1,0 +1,88 @@
+# Test script for ./sso.nix (NixOS VM test driver; `nas` and `subtest` are globals).
+import json
+
+BASE = "dc=abdinghoff,dc=org"
+ADMIN = "admin-password-for-the-test"
+BIND = "bind-password-for-the-test"
+
+
+def ldap(user, password, query):
+    return nas.execute(
+        f"ldapsearch -LLL -x -H ldap://127.0.0.1:3890 -D uid={user},ou=people,{BASE} -w {password} -b {BASE} '{query}' 2>&1")
+
+
+def gql(query):
+    nas.succeed(
+        "curl -fsS -H 'Content-Type: application/json' -d '" + json.dumps({"username": "admin", "password": ADMIN})
+        + "' http://127.0.0.1:17170/auth/simple/login | jq -r .token > /tmp/token")
+    out = json.loads(nas.succeed(
+        "curl -fsS -H 'Content-Type: application/json' -H \"Authorization: Bearer $(cat /tmp/token)\" -d '"
+        + json.dumps({"query": query}) + "' http://127.0.0.1:17170/api/graphql"))
+    assert "errors" not in out, out
+    return out["data"]
+
+
+def login(user, password):
+    body = json.dumps({"username": user, "password": password, "keepMeLoggedIn": False})
+    return nas.succeed(
+        "curl -s -o /tmp/body -D /tmp/headers -w '%{http_code}' -H 'Content-Type: application/json' "
+        "-H 'X-Forwarded-Proto: https' -H 'X-Forwarded-Host: auth.abdinghoff.org' -H 'X-Forwarded-For: 192.0.2.7' "
+        f"-H 'Origin: https://auth.abdinghoff.org' -d '{body}' http://127.0.0.1:9091/api/firstfactor").strip()
+
+
+def ready():
+    nas.wait_for_unit("lldap.service")
+    nas.wait_for_unit("lldap-provision.service")
+    nas.wait_until_succeeds("curl -fsS http://127.0.0.1:9091/api/health", timeout=60)
+
+
+ready()
+
+with subtest("everything on loopback only"):
+    for port in (3890, 17170, 9091):
+        lines = [l.split()[3] for l in nas.succeed("ss -tlnH").splitlines() if l.split()[3].endswith(f":{port}")]
+        assert lines == [f"127.0.0.1:{port}"], (port, lines)
+
+with subtest("provisioned: the groups, and Authelia's login, which can read and not write"):
+    names = {g["displayName"] for g in gql("{ groups { displayName } }")["groups"]}
+    assert {"jellyfin", "photos", "paperless", "admin"} <= names, names
+    user = [u for u in gql("{ users { id groups { displayName } } }")["users"] if u["id"] == "authelia"]
+    assert [g["displayName"] for g in user[0]["groups"]] == ["lldap_strict_readonly"], user
+    code, out = ldap("authelia", BIND, "(uid=admin)")
+    assert code == 0 and "uid: admin" in out, out
+    assert ldap("authelia", "wrong", "(uid=admin)")[0] != 0
+
+with subtest("a person made on LLDAP's page logs in to Authelia; a wrong password does not"):
+    gql('mutation { createUser(user: {id: "alice", email: "alice@example.org", displayName: "Alice"}) { id } }')
+    gid = [g["id"] for g in gql("{ groups { id displayName } }")["groups"] if g["displayName"] == "photos"][0]
+    gql(f'mutation {{ addUserToGroup(userId: "alice", groupId: {gid}) {{ ok }} }}')
+    nas.succeed(f"lldap_set_password -b http://127.0.0.1:17170 --admin-password {ADMIN} -u alice -p alices-password")
+    assert login("alice", "nope") == "401"
+    assert login("alice", "alices-password") == "200", nas.succeed("cat /tmp/body")
+    # The session cookie covers the domain and is good for a signed-in state.
+    cookie = nas.succeed("grep -i '^set-cookie: authelia_session=' /tmp/headers").strip()
+    assert "domain=abdinghoff.org" in cookie.lower() and "secure" in cookie.lower(), cookie
+    state = json.loads(nas.succeed(
+        f"curl -fsS -H 'Cookie: {cookie.split(': ', 1)[1].split(';')[0]}' -H 'X-Forwarded-Proto: https' "
+        "-H 'X-Forwarded-Host: auth.abdinghoff.org' http://127.0.0.1:9091/api/state"))
+    assert state["data"]["username"] == "alice" and state["data"]["authentication_level"] == 1, state
+    code, out = ldap("authelia", BIND, "(&(uid=alice)(memberOf=cn=photos,ou=groups," + BASE + "))")
+    assert "uid: alice" in out, out
+
+with subtest("no secret in the store paths of the units, none in the journal"):
+    for s in (ADMIN, BIND, "key-seed-for-the-test", "authelia-storage-for-the-test"):
+        nas.fail(f"systemctl cat lldap lldap-provision authelia-main | grep -F -- {s}")
+        nas.fail(f"journalctl -b -u lldap -u lldap-provision -u authelia-main --no-pager | grep -F -- {s}")
+
+with subtest("a second provisioning changes nothing; restarts keep people and passwords"):
+    nas.succeed("systemctl restart lldap-provision")
+    nas.succeed("systemctl restart lldap authelia-main")
+    ready()
+    assert login("alice", "alices-password") == "200"
+    names = [g["displayName"] for g in gql("{ groups { displayName } }")["groups"]]
+    assert len(names) == len(set(names)), names
+
+with subtest("the databases are where backup.sh dumps them, private"):
+    for db in ("/var/lib/lldap/users.db", "/var/lib/authelia-main/db.sqlite3"):
+        nas.succeed(f"test -s {db}")
+        nas.fail(f"runuser -u nobody -- cat {db}")

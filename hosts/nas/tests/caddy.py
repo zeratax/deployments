@@ -10,6 +10,7 @@ SITES = {
     "photos.abdinghoff.org": 2283,
     "paperless.abdinghoff.org": 28981,
     "dav.abdinghoff.org": 5232,
+    "auth.abdinghoff.org": 9091,
 }
 ALL = list(SITES) + ["smart.abdinghoff.org"]
 GATE = "/var/lib/caddy-edge/enabled.caddyfile"
@@ -167,6 +168,12 @@ with subtest("zellij :8083: LAN, tailnet and loopback only (403 for the internet
     assert body["port"] == 8082 and body["path"] == "/zj", body
     body = json.loads(nas.succeed("curl -sS --max-time 10 http://127.0.0.1:8083/"))
     assert body["port"] == 8082, body
+
+with subtest("LLDAP's page :8084: LAN and loopback only (403 for the internet)"):
+    code = acme.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' http://{nas_ip}:8084/")
+    assert code == "403", code
+    body = json.loads(ha.succeed("curl -sS --max-time 10 --interface 192.168.178.50 http://192.168.178.161:8084/"))
+    assert body["port"] == 17170, body
 
 with subtest("access logs: JSON per site, 0640 caddy, readable by CrowdSec"):
     for f in ["media.dmnd.sh", "smart.abdinghoff.org", "http", "zellij"]:
