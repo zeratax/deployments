@@ -15,6 +15,8 @@
   prepareExtra ? "", # shell, run on the NAS as root before each start
   guestTmpfiles ? [ ], # tmpfiles rules in the VM
   guest ? { }, # more NixOS configuration for the VM
+  bootSeconds ? 120, # a start without sshd after this long is hung
+  retrySeconds ? 3600, # between two starts once 3 in a row hung
 }:
 {
   config,
@@ -45,6 +47,7 @@ let
     }
   ];
   stateDir = "${config.microvm.stateDir}/${name}"; # host key, disk images
+  hungDir = "/run/roam-vm-hung"; # root:roam 0750: per VM, how often its start hung and the last such console
   runDir = "/run/${name}"; # root:roam 0750: the GitHub token and what prepareExtra puts there
   tap = "vm-${name}";
   mac = "02:00:0a:4d:0${toString net}:02";
@@ -90,16 +93,57 @@ let
     + prepareExtra
   );
 
-  waitForSshd = pkgs.writeShellScript "${name}-wait-sshd" ''
-    for _ in $(${pkgs.coreutils}/bin/seq 120); do
-      if ${pkgs.coreutils}/bin/timeout 1 ${pkgs.bash}/bin/bash -c '</dev/tcp/${vmIp}/22' 2>/dev/null; then
-        exit 0
+  # Before each connection goes through: wait for the VM's sshd. A start takes about 12 s; one that hasn't
+  # answered after bootSeconds is hung, and nothing inside it can help. So kill QEMU, and systemd starts the VM
+  # again (Restart=on-failure). A kill, not a restart: a hung VM ignores the power button until the stop times
+  # out (2.5 min), and a stop job closes the socket. After 3 in a row one push, then a try an hour.
+  waitForSshd = pkgs.writeShellApplication {
+    name = "${name}-wait-sshd";
+    runtimeInputs = [
+      pkgs.coreutils
+      config.systemd.package
+    ];
+    text = ''
+      unit=microvm@${name}.service
+      dir=${hungDir}
+      count=$dir/${name}.count # hung starts in a row; its mtime: the last kill
+      invocation() { systemctl show --property=InvocationID --value "$unit"; }
+
+      vm=$(invocation)
+      deadline=$(($(date +%s) + ${toString bootSeconds}))
+      while [ "$(date +%s)" -lt "$deadline" ]; do
+        if timeout 1 ${pkgs.bash}/bin/bash -c '</dev/tcp/${vmIp}/22' 2>/dev/null; then
+          rm -f "$count"
+          exit 0
+        fi
+        sleep 1
+      done
+      echo "VM ${name}: no sshd on ${vmIp}:22 after ${toString bootSeconds} s" >&2
+
+      # Only the start it waited for: not one that a deploy or a person is stopping, or a newer one.
+      if [ "$(systemctl show --property=ActiveState --value "$unit")" != active ] || [ "$(invocation)" != "$vm" ]; then
+        exit 1
       fi
-      ${pkgs.coreutils}/bin/sleep 1
-    done
-    echo "VM ${name}: no sshd on ${vmIp}:22 after 120 s" >&2
-    exit 1
-  '';
+      install -d -m 0750 -o root -g roam "$dir"
+      hung=$(cat "$count" 2>/dev/null || echo 0)
+      if [ "$hung" -ge 3 ] && [ $(($(date +%s) - $(stat -c %Y "$count"))) -lt ${toString retrySeconds} ]; then
+        exit 1
+      fi
+      # Its console, for Roam to read: the cause is only there.
+      journalctl --quiet --output=short-precise _SYSTEMD_INVOCATION_ID="$vm" --lines=2000 >"$dir/${name}.log" || true
+      chgrp roam "$dir/${name}.log"
+      chmod 0640 "$dir/${name}.log"
+      hung=$((hung + 1))
+      echo "$hung" >"$count"
+      if [ "$hung" -eq 3 ]; then
+        ${config.nas.notify.command} "NAS: VM ${name} hangs at start" \
+          "3 starts in a row without SSH. Trying again once an hour. Its console: $dir/${name}.log"
+      fi
+      echo "VM ${name}: hung ($hung in a row), killing it for a new start" >&2
+      systemctl kill --kill-whom=main --signal=KILL "$unit"
+      exit 1
+    '';
+  };
 
   hostStateVersion = config.system.stateVersion;
 in
@@ -422,9 +466,9 @@ in
       "microvm@${name}.service"
     ];
     serviceConfig = {
-      ExecStartPre = waitForSshd;
+      ExecStartPre = "+${lib.getExe waitForSshd}"; # as root: it may kill the VM
       ExecStart = "${pkgs.systemd}/lib/systemd/systemd-socket-proxyd ${vmIp}:22";
-      TimeoutStartSec = 150;
+      TimeoutStartSec = bootSeconds + 30;
       DynamicUser = true;
       PrivateTmp = true;
       ProtectHome = true;

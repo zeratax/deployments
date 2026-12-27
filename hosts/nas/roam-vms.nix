@@ -12,6 +12,8 @@
 #   and proxies to its sshd. Roam keeps its connection to a machine open, so the VM judges idleness
 #   itself: nothing of pi's but sshd and pi-env for 30 min -> poweroff. The proxy stops with it
 #   (BindsTo) and the socket waits for the next connection.
+# - Hung at start (no sshd after 2 min): killed and started again; after 3 in a row a push, then a try an
+#   hour. The console of the last one: /run/roam-vm-hung/<name>.log, for `roam` to read.
 # - Shares (virtiofs; uid 1120 is roam on the NAS and pi in the VM, so files keep their owner): the
 #   folder and its notes, as its file says; and for every VM the friction log ~/atlas/AGENTS/friction
 #   (rw), the NAS's /nix/store (ro, with a writable overlay on a disk image, so `nix run` works),
