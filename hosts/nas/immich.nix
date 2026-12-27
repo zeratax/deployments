@@ -20,15 +20,9 @@
   config,
   lib,
   pkgs,
-  inputs,
   ...
 }:
 let
-  # Immich 4 before nixpkgs-nas has it: package AND module from the nixpkgs-immich input (flake.nix).
-  # The v4 module differs (no `settings = null`, the ML URL is IMMICH_CONFIG_MACHINE_LEARNING_URLS),
-  # so the 3.x module from nixpkgs-nas cannot drive the 4.x package. Drop both once nixpkgs-nas has 4.x.
-  immichSrc = inputs.nixpkgs-immich;
-  immichPkgs = import immichSrc { inherit (pkgs.stdenv.hostPlatform) system; };
   mediaSource = "/volume1/Media/Photos";
   # Thumbnails and transcoded video are regenerable and rewritten by every upload and job, so they
   # live on the NVMe, bound over their /data paths: the DB keeps its /data/thumbs/... paths. A btrfs
@@ -51,11 +45,7 @@ let
   ];
 in
 {
-  disabledModules = [ "services/web-apps/immich.nix" ];
-  imports = [
-    ./notify.nix
-    "${immichSrc}/nixos/modules/services/web-apps/immich.nix"
-  ];
+  imports = [ ./notify.nix ];
 
   # Pinned: the files on the pool are owned by these ids (users.nix: the ids are load-bearing).
   # Not in users.nix' map: its assertions would fail on every VM that does not import this module.
@@ -87,7 +77,6 @@ in
     # Reaches the module's commonServiceConfig, so both units (server + ML) get it.
     accelerationDevices = [ "/dev/dri/renderD128" ];
     environment.TZ = config.time.timeZone;
-    package = immichPkgs.immich;
     # Admin settings stay in the DB (system_metadata) and editable in the web UI: v4 layers env >
     # config file > DB, and the module's config file only fixes newVersionCheck.enabled = false.
     # (v3 needed `settings = null` for that; v4's module no longer accepts null.)

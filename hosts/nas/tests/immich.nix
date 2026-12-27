@@ -6,9 +6,6 @@
 { pkgs, inputs }:
 pkgs.testers.runNixOSTest {
   name = "nas-immich";
-  # ../immich.nix imports the Immich module from inputs.nixpkgs-immich, and an `imports` can only
-  # use special args (a _module.args.inputs, as the paperless test has, recurses).
-  node.specialArgs = { inherit inputs; };
 
   nodes.machine =
     { lib, pkgs, ... }:

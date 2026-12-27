@@ -259,5 +259,18 @@ with subtest("a restart does not migrate again"):
     machine.wait_until_succeeds(
         "curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:28981/accounts/login/ | grep -qx 200", timeout=300
     )
-    assert machine.succeed("cat /var/lib/paperless/src-version").strip() == "3.5.1"
+    version = machine.succeed("cat /var/lib/paperless/src-version").strip()
+    machine.fail("test -e /var/lib/paperless-dumps")  # nothing was upgraded, so nothing was dumped
     assert stat("/var/lib/paperless").startswith("paperless:users 700"), stat("/var/lib/paperless")
+
+with subtest("a new version: the database is dumped before it migrates"):
+    dump = f"/var/lib/paperless-dumps/paperless-3.0.0-to-{version}.dump"
+    machine.succeed("echo 3.0.0 >/var/lib/paperless/src-version")
+    machine.succeed("systemctl restart paperless-scheduler")
+    machine.succeed(f"runuser -u postgres -- pg_restore -l <{dump} | grep 'TABLE DATA public documents_document '")
+    assert machine.succeed("cat /var/lib/paperless/src-version").strip() == version
+    assert stat("/var/lib/paperless-dumps") == "root:root 700", stat("/var/lib/paperless-dumps")
+    # no version in the file: no dump, no odd path
+    machine.succeed("echo ../../x >/var/lib/paperless/src-version; systemctl restart paperless-scheduler")
+    assert machine.succeed("ls /var/lib/paperless-dumps | wc -l").strip() == "1"
+    machine.wait_for_unit("paperless-web.service")
