@@ -29,13 +29,13 @@ jobs:
       contents: read
     steps:
       - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0 # the merge commit, whose first parent is main
           persist-credentials: false
       - &nix
-        uses: DeterminateSystems/determinate-nix-action@16f94ba7aae399b9f9077c254b6719ec6de7e3e3 # v3.24.2
-      - run: nix shell --inputs-from . nixpkgs#{actionlint,shellcheck,zizmor,gitleaks} -c bash .github/scripts/lint.sh HEAD^1
+        uses: DeterminateSystems/determinate-nix-action@v3.24.2
+      - run: nix shell --inputs-from . nixpkgs-nas#{actionlint,shellcheck,zizmor,gitleaks} -c bash .github/scripts/lint.sh HEAD^1
 
   plan:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -48,7 +48,7 @@ jobs:
     steps:
       - *checkout
       - &key
-        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        uses: webfactory/ssh-agent@v0.10.0
         with:
           ssh-private-key: ${{ secrets.ARCHIVE_BROWSER_DEPLOY_KEY }}
       - *nix

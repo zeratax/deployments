@@ -66,7 +66,7 @@ jobs:
     steps:
       - name: Token for this repository
         id: here
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ vars.BUMP_APP_CLIENT_ID }}
           private-key: ${{ secrets.BUMP_APP_KEY }}
@@ -74,7 +74,7 @@ jobs:
           permission-pull-requests: write
       - name: Read-only token for the app's repository
         id: app
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ vars.BUMP_APP_CLIENT_ID }}
           private-key: ${{ secrets.BUMP_APP_KEY }}
@@ -83,7 +83,7 @@ jobs:
           permission-contents: read
           permission-pull-requests: read
           permission-checks: read
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           ref: main
           persist-credentials: false
@@ -95,13 +95,13 @@ jobs:
         run: bash .github/scripts/app-bump.sh plan
       # archive-browser is a private flake input (git+ssh), read with its read-only deploy key.
       - if: steps.plan.outputs.todo == 'true'
-        uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        uses: webfactory/ssh-agent@v0.10.0
         with:
           ssh-private-key: ${{ secrets.ARCHIVE_BROWSER_DEPLOY_KEY }}
       - if: steps.plan.outputs.todo == 'true'
-        uses: DeterminateSystems/determinate-nix-action@16f94ba7aae399b9f9077c254b6719ec6de7e3e3 # v3.24.2
+        uses: DeterminateSystems/determinate-nix-action@v3.24.2
       - if: steps.plan.outputs.todo == 'true'
-        uses: DeterminateSystems/flakehub-cache-action@f00fba8dc0949d63cbbb7d33da7912417d588d75 # v3.24.2
+        uses: DeterminateSystems/flakehub-cache-action@v3.24.2
       - name: Lock
         if: steps.plan.outputs.todo == 'true'
         env:

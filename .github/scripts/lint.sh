@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The quick checks of ../workflows/checks.yml: workflows, their scripts, and no secret in the change.
 # By hand:
-#   nix shell --inputs-from . nixpkgs#{actionlint,shellcheck,zizmor,gitleaks} -c bash .github/scripts/lint.sh origin/main
+#   nix shell --inputs-from . nixpkgs-nas#{actionlint,shellcheck,zizmor,gitleaks} -c bash .github/scripts/lint.sh origin/main
 #
 #   lint.sh [BASE [HEAD]]   without BASE no secret scan
 #
@@ -19,7 +19,8 @@ check() {
 
 check "actionlint: workflows are valid" actionlint
 check "shellcheck: .github/scripts" shellcheck .github/scripts/*.sh
-# What a workflow lets strangers do: injection, loose permissions, unpinned actions.
+# What a workflow lets strangers do: injection, loose permissions, unpinned actions. Actions are
+# pinned in ../workflows/actions.lock, which zizmor reads since 1.32.
 check "zizmor: workflows are safe" zizmor --offline --no-progress --quiet \
   --config .github/zizmor.yml --min-severity medium --min-confidence medium .github/workflows
 if [ -n "$base" ]; then
