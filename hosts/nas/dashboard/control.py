@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 import sock
 
-SHOW = "Id,ActiveState,SubState,Result,ControlGroup,ActiveEnterTimestampMonotonic"
+SHOW = "Id,ActiveState,SubState,Result,ControlGroup,ActiveEnterTimestampMonotonic,ConditionResult"
 WAIT = 180  # seconds for one action
 
 
@@ -81,6 +81,19 @@ def container(c):
         "image": c["Image"],
         "ips": [ip for n in networks.values() for ip in (n.get("IPAddress"), n.get("GlobalIPv6Address")) if ip],
     }
+
+
+def settled(s, units, running):
+    """The service as it is today. One with a `successor` is moving from its containers to units of its own:
+    whichever runs is it. If neither does, the units are once they were allowed to start (until its
+    cutover, a condition holds them back)."""
+    if not s["successor"]:
+        return s
+    states = [units.get(u, {}) for u in s["successor"]]
+    alive = any(u.get("ActiveState") in ("active", "activating", "reloading", "deactivating") for u in states)
+    if alive or (not any(c in running for c in s["containers"]) and all(u.get("ConditionResult") == "yes" for u in states)):
+        return s | {"units": s["units"] + s["successor"], "containers": []}
+    return s
 
 
 class Control:
@@ -191,6 +204,11 @@ class Control:
             if r.returncode:
                 raise RuntimeError((r.stderr or r.stdout).strip()[-400:] or f"{what} failed")
 
+        if s["successor"]:
+            shown = subprocess.run(["systemctl", "show", f"--property={SHOW}", *s["successor"]], capture_output=True, text=True, timeout=15)
+            check(shown, "systemctl")
+            on = {c["Names"][0].lstrip("/") for c in docker(self.cfg, "GET", "/containers/json")}
+            s = settled(s, parse_show(shown.stdout), on)
         if s["units"]:
             r = subprocess.run(["systemctl", action, *s["units"]], capture_output=True, text=True, timeout=WAIT)
             check(r, "systemctl")

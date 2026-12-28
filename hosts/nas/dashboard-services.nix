@@ -57,6 +57,7 @@ in
         {
           name = "Jellyfin";
           containers = [ "jellyfin" ];
+          successor = [ "jellyfin" ]; # jellyfin.nix, since jellyfin-cutover: then drop the container here
           probe = "${local 8096}/health";
           versionFrom = [
             "${local 8096}/System/Info/Public"

@@ -40,6 +40,7 @@ let
     s
     // {
       units = map unit s.units;
+      successor = map unit s.successor;
       userUnits = map unit s.userUnits;
     }
   ) cfg.services;
@@ -112,7 +113,7 @@ let
     LimitCORE = 0;
     MemorySwapMax = 0;
   };
-  known = lib.concatMap (s: s.units) cfg.services;
+  known = lib.concatMap (s: s.units ++ s.successor) cfg.services;
   knownUser = lib.concatMap (s: s.userUnits) cfg.services;
   missing =
     all: names:
@@ -178,6 +179,7 @@ in
                 units = strs "Its systemd units.";
                 userUnits = strs "Its units in the user's systemd.";
                 containers = strs "Its Docker containers by name, databases first, the main one last.";
+                successor = strs "Units that take over from its containers, while their cutover is still to come or fresh: whichever runs counts.";
                 restartWith = strs "Containers to restart after it, because they use its network.";
                 core = str "" "Others depend on it: it can't be stopped, and a restart asks with this text first.";
                 asleep = mkOption {

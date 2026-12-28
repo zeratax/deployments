@@ -9,13 +9,13 @@ from traffic import Names, Net, Place, Store, Table, parse_flow, parse_sockets, 
 
 ip = ipaddress.ip_address
 CFG = {
-    "services": [
+    "services": [s | {"successor": []} for s in [
         {"name": "Caddy", "units": ["caddy.service"], "userUnits": [], "containers": []},
         {"name": "Vault sync", "units": [], "userUnits": ["atlas-sync.service"], "containers": []},
         {"name": "Sonarr", "units": [], "userUnits": [], "containers": ["sonarr"]},
         {"name": "VPN", "units": [], "userUnits": [], "containers": ["gluetun"]},
         {"name": "qBittorrent", "units": [], "userUnits": [], "containers": ["qbittorrent"]},
-    ],
+    ]],
     "unitNames": {"nas-ddns.service": "DNS updates"},
     "addresses": {"10.77.2.2": "VM: Archive Browser"},
     "sites": {"media.example.org": "Jellyfin"},

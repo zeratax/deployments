@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 import sock
-from control import SHOW, parse_show
+from control import SHOW, parse_show, settled
 
 CGROUPS = "/sys/fs/cgroup"
 SETTLES = 90  # seconds a service may take after its start until it answers
@@ -76,7 +76,8 @@ def young(units, boxes):
     """Did one of its parts start just now?"""
     now = time.monotonic()
     starts = [int(u.get("ActiveEnterTimestampMonotonic") or 0) / 1e6 for u in units if u.get("ActiveState") == "active"]
-    return any(now - t < SETTLES for t in starts) or any(" second" in c["status"] or "About a minute" in c["status"] for c in boxes)
+    # 0: systemd names no start. On a machine that has just booted that would look like one.
+    return any(t and now - t < SETTLES for t in starts) or any(" second" in c["status"] or "About a minute" in c["status"] for c in boxes)
 
 
 def judge(s, units, containers, answers, busy, stopped):
@@ -268,12 +269,14 @@ class Status:
             more = {"containers": {}, "userUnits": {}, "stopped": {}, "settled": {}, "busy": {}}
             problems.append(f"The control helper doesn't answer ({e})")
         # After asking who stopped what: a unit that runs now was started again since.
-        units = show(sorted({u for s in services for u in s["units"]})) | more["userUnits"]
+        units = show(sorted({u for s in services for u in s["units"] + s["successor"]})) | more["userUnits"]
         problems += [f"{d['name']}: nothing is mounted at {d['path']}" for d in self.cfg["disks"] if not os.path.ismount(d["path"])]
         containers = more["containers"] or None
         out, mine = [], set()
+        running = {n for n, c in more["containers"].items() if c["state"] == "running"}
         for s in services:
-            mine |= set(s["units"])
+            mine |= set(s["units"] + s["successor"])
+            s = settled(s, units, running)
             p = self.probes.get(s["id"])
             boxes = [containers[c] for c in s["containers"] if c in containers] if containers else []
             state, text = judge(s, units, containers, p.answers if p else None, more["busy"].get(s["id"]),

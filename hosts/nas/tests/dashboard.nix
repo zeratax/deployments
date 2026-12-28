@@ -122,6 +122,12 @@ pkgs.testers.runNixOSTest {
           wantedBy = [ "multi-user.target" ];
           serviceConfig.ExecStart = web 8001;
         };
+        # Takes over from the container of that name once its stamp is there, as jellyfin.nix does.
+        movies = {
+          wantedBy = [ "multi-user.target" ];
+          unitConfig.ConditionPathExists = "/var/lib/movies-native";
+          serviceConfig.ExecStart = web 8003;
+        };
         guest.serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity"; # asleep: not started
         fetch.serviceConfig = {
           Type = "oneshot";
@@ -162,6 +168,13 @@ pkgs.testers.runNixOSTest {
             group = "Containers";
             containers = [ "app" ];
             probe = "http://127.0.0.1:8080";
+          }
+          {
+            name = "Movies";
+            group = "Containers";
+            containers = [ "movies" ];
+            successor = [ "movies" ];
+            probe = "http://127.0.0.1:8003";
           }
           {
             name = "Downloads";

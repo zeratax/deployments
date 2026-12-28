@@ -9,7 +9,7 @@ from control import Control, container, parse_show, version
 
 
 def service(**kw):
-    return {"id": "x", "name": "X", "core": "", "units": [], "userUnits": [], "containers": [], "restartWith": [], "asleep": False, **kw}
+    return {"id": "x", "name": "X", "core": "", "units": [], "userUnits": [], "containers": [], "restartWith": [], "asleep": False, "successor": [], **kw}
 
 
 CFG = {
@@ -103,6 +103,22 @@ class Actions(unittest.TestCase):
     def test_names_in_the_log_are_clean(self):
         self.c.act("web", "stop", "a\nfake line")
         self.assertEqual(self.c.stopped["web"]["by"], "afakeline")
+
+
+class Moving(unittest.TestCase):
+    """A service on its way from a container to a unit."""
+
+    S = service(containers=["app"], successor=["app.service"])
+
+    def test_whichever_runs(self):
+        held = {"ActiveState": "inactive", "ConditionResult": "no"}
+        on, off = {"ActiveState": "active", "ConditionResult": "yes"}, {"ActiveState": "inactive", "ConditionResult": "yes"}
+        for unit, running, who in ((held, {"app"}, "container"), (held, set(), "container"),  # before: also when it is down
+                                   (on, set(), "unit"), (off, set(), "unit"), (on | {"ActiveState": "failed"}, set(), "unit"),
+                                   (off, {"app"}, "container"),  # rolled back
+                                   ({}, set(), "container")):
+            s = control.settled(self.S, {"app.service": unit}, running)
+            self.assertEqual((s["units"], s["containers"]), (["app.service"], []) if who == "unit" else ([], ["app"]), (unit, running))
 
 
 class Reading(unittest.TestCase):
