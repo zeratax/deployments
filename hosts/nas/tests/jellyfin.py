@@ -121,7 +121,8 @@ with subtest("a failure half way: it says so, and the way back works from there"
 with subtest("the move"):
     settings = nas.succeed("find /volume2/docker/jellyfin/config -name '*.xml' -exec sha256sum {} + | sort")
     history = played()
-    print(nas.succeed("jellyfin-cutover window 2>&1"))
+    # From a home directory Jellyfin's user cannot enter, as `sudo` leaves it.
+    print(nas.succeed("cd /home/jonaa && jellyfin-cutover window 2>&1"))
     nas.fail("systemctl is-active old-jellyfin")
     nas.succeed("grep -x 'update --restart=no jellyfin' /tmp/docker.log")
     nas.succeed("grep -q 'CRITICAL_CONTAINERS: gluetun,sonarr' /volume2/docker/nas-watchdog/docker-compose.yml")
