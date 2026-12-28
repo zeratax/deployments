@@ -10,17 +10,21 @@ import http.server
 import json
 import mimetypes
 import os
+import signal
 import socket
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import sock
 from control import SHOW, parse_show, settled
+from history import RANGES, History
 
 CGROUPS = "/sys/fs/cgroup"
 SETTLES = 90  # seconds a service may take after its start until it answers
@@ -234,8 +238,8 @@ class Usage:
 
 
 class Status:
-    def __init__(self, cfg):
-        self.cfg, self.usage = cfg, Usage()
+    def __init__(self, cfg, history):
+        self.cfg, self.usage, self.history = cfg, Usage(), history
         self.probes = {s["id"]: Probe(s["probe"], s["versionFrom"]) for s in cfg["services"] if s["probe"]}
         self.asked = threading.Event()  # someone looks at the page
         self.fresh = threading.Condition()
@@ -255,6 +259,10 @@ class Status:
                     self.probe()
                     self.probed = now
                 data = self.collect(time.time())
+                try:
+                    self.history.add(data["at"], data)
+                except sqlite3.Error as e:  # e.g. the disk is full: all the more reason to show the page
+                    print(f"history: {e}", flush=True)
             except Exception as e:
                 print(f"status: {type(e).__name__}: {e}", flush=True)
                 data = None
@@ -388,6 +396,34 @@ class Status:
             data = data | {"problems": [*data["problems"], f"Nothing new since {since}: the page can't read the NAS's state"]}
         return data
 
+    def past(self, metric, period):
+        """What a tile's pop-up shows: the curve, its average and peak, and who it was."""
+        h, now, names = self.history, time.time(), {s["id"]: s["name"] for s in self.cfg["services"]}
+        if metric in ("cpu", "ram"):
+            out = h.host([metric], period, now)
+            out["items"] = sorted(([names[i], v] for i, v in h.by_service(metric, period, now).items() if i in names), key=lambda x: -x[1])
+            return out
+        if metric == "net":
+            out, sums = h.host(["rx", "tx"], period, now), {}
+            for r in sock.ask(self.cfg["trafficSocket"], {"op": "traffic", "range": period}, timeout=20)["rows"]:
+                s = sums.setdefault(r["s"], [0, 0])
+                s[0] += r["rx"]
+                s[1] += r["tx"]
+            out["items"] = sorted(([name, *s] for name, s in sums.items()), key=lambda x: -x[1] - x[2])
+            return out
+        if metric == "ups":
+            return h.host(["watts"], period, now) | {"cuts": h.cuts(period, now)}
+        raise ValueError(metric)
+
+    def space(self, disk):
+        """What space.py counted; without `folders` while it has not yet."""
+        try:
+            with open(self.cfg["space"]["file"]) as f:
+                counted = json.load(f).get(disk)
+        except (OSError, ValueError):
+            counted = None
+        return {"week": self.history.growth(disk)} | (counted or {})
+
     def soon(self):
         self.asked.set()
 
@@ -474,6 +510,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send(200, r | {"home": self.cfg["home"], "torrents": self.cfg["torrents"]})
             except (OSError, RuntimeError, ValueError) as e:
                 self.send(503, {"error": f"The traffic collector doesn't answer ({e})"})
+        elif path == "/api/history":
+            q = dict(urllib.parse.parse_qsl(query))
+            if q.get("range") not in RANGES or q.get("metric") not in ("cpu", "ram", "net", "ups"):
+                return self.send(400, {"error": "no such history"})
+            try:
+                self.send(200, self.status.past(q["metric"], q["range"]))
+            except (OSError, RuntimeError, ValueError) as e:
+                self.send(503, {"error": f"The traffic collector doesn't answer ({e})"})
+            except sqlite3.Error as e:
+                self.send(503, {"error": f"The history can't be read ({e})"})
+        elif path == "/api/space":
+            self.send(200, self.status.space(dict(urllib.parse.parse_qsl(query)).get("disk")))
         elif (name := "index.html" if path == "/" else path[1:]) in self.files:
             self.send(200, *self.files[name])
         else:
@@ -537,10 +585,23 @@ def main():
         with open(os.path.join(cfg["static"], name), "rb") as f:
             kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
             files[name] = (f.read(), kind + ("; charset=utf-8" if kind.startswith("text/") else ""))
-    status = Status(cfg)
+    try:
+        history = History(os.path.join(os.environ["STATE_DIRECTORY"], "history.sqlite"), cfg["keepDays"])
+    except sqlite3.Error as e:
+        print(f"history: {e}: only kept until the next start", flush=True)
+        history = History(":memory:", cfg["keepDays"])
+    status = Status(cfg, history)
     Handler.cfg, Handler.status, Handler.files = cfg, status, files
     threading.Thread(target=status.loop, daemon=True).start()
-    Server(sock.listening(), Handler).serve_forever()
+
+    def stop(*_):
+        raise SystemExit
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        Server(sock.listening(), Handler).serve_forever()
+    finally:
+        history.stop()
 
 
 if __name__ == "__main__":

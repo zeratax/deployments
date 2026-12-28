@@ -3,12 +3,14 @@
 #
 # Who gets in: the LAN and the tailnet (the site in caddy.nix), after Authelia's login, group `admin`.
 #
-# Four processes (dashboard/), so that the parts that hear from outside can do nothing by themselves:
-# - nas-dashboard (web.py): the page. No rights. Only Caddy can connect to its socket, so no other
+# Five processes (dashboard/), so that the parts that hear from outside can do nothing by themselves:
+# - nas-dashboard (web.py): the page, and what its tiles showed over time. No rights. Only Caddy can connect to its socket, so no other
 #   process on the NAS gets around the login.
 # - nas-dashboard-traffic (traffic.py): puts together the kernel's connection table and Caddy's access
 #   logs. No rights. Keeps sums per service, place and network for `keepDays`; addresses only in memory.
 # - nas-dashboard-flows (flows.py): hands that one the connection table, which takes CAP_NET_ADMIN.
+# - nas-dashboard-space (space.py): once a week, at night, what the folders on the pools take. Root, but it may
+#   only look; the page gets names and sizes, three levels deep.
 # - nas-dashboard-control (control.py): root, for Docker, the user units and start/stop/restart of exactly
 #   the services in `nas.dashboard.services`. Those with `core` can only be restarted.
 #
@@ -65,6 +67,9 @@ let
       trafficSocket = "/run/nas-dashboard/traffic.sock";
       flowsSocket = "/run/nas-dashboard/flows.sock";
       static = "${code}/static";
+      space = cfg.space // {
+        file = "/var/lib/nas-dashboard-space/folders.json";
+      };
       watchingSql = if cfg.watching then "${code}/watching.sql" else "";
       cityDb = pkgs.dbip-city-lite.mmdb;
       asnDb = pkgs.dbip-asn-lite.mmdb;
@@ -259,7 +264,19 @@ in
     keepDays = mkOption {
       type = types.ints.positive;
       default = 31;
-      description = "How long the traffic sums are kept.";
+      description = "How long the traffic sums and the tiles' history are kept.";
+    };
+    space = {
+      skip = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Folders left out when the space is counted: snapshots, which show the same files again.";
+      };
+      last = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Folders counted last: a file that is also somewhere else counts there.";
+      };
     };
   };
 
@@ -362,6 +379,8 @@ in
           ExecStart = run "web.py";
           User = "nas-dashboard";
           Group = "nas-dashboard";
+          StateDirectory = "nas-dashboard";
+          StateDirectoryMode = "0700";
           CapabilityBoundingSet = "";
           ProtectKernelTunables = true;
           RestrictNamespaces = true;
@@ -426,6 +445,37 @@ in
             "AF_NETLINK"
           ];
           SystemCallFilter = [ "@system-service" ];
+        };
+      };
+
+      nas-dashboard-space = {
+        description = "NAS dashboard: what takes the space";
+        startAt = "*-*-* 05:40"; # after the other nightly walks: what they read is still in memory
+        restartIfChanged = false;
+        onFailure = [ config.nas.notify.onFailure ];
+        serviceConfig = hardening // {
+          Type = "oneshot";
+          Restart = "no"; # from the start again would be the reading all over
+          SuccessExitStatus = "SIGTERM"; # a reboot in between: the next night does it
+          # Not on top of a check of the disks, which takes days: tomorrow is early enough. Those are
+          # `activating` for as long as they run.
+          ExecCondition = pkgs.writeShellScript "nas-dashboard-space-may" ''
+            ! systemctl show -p ActiveState --value btrfs-scrub mdcheck_start mdcheck_continue | grep -q ^activ
+          '';
+          ExecStart = run "space.py"; # returns at once while the last count is younger than six days
+          Group = "nas-dashboard";
+          StateDirectory = "nas-dashboard-space";
+          StateDirectoryMode = "0750";
+          UMask = "0027";
+          CapabilityBoundingSet = [ "CAP_DAC_READ_SEARCH" ];
+          ProtectKernelTunables = true;
+          RestrictNamespaces = true;
+          PrivateNetwork = true;
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+          SystemCallFilter = [ "@system-service" ];
+          Nice = 19;
+          IOSchedulingClass = "idle";
+          MemoryHigh = "1G"; # not at the cost of what others have in memory
         };
       };
 

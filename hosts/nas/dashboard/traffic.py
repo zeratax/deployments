@@ -12,7 +12,7 @@ Whose connection it is:
 Places come from the DB-IP Lite files on disk; no address is looked up anywhere else. Addresses stay in
 memory, for as long as a connection is shown live. The database keeps place, network and sums only.
 
-  {"op": "traffic", "range": "live" | "24h" | "7d" | "30d"}
+  {"op": "traffic", "range": "live" | "1h" | "24h" | "7d" | "30d"}
   {"op": "rate"}       bytes per second, received and sent, in steps over the last five minutes
 """
 
@@ -35,7 +35,7 @@ import sock
 LIVE = 300  # seconds a connection stays in the live view after its last byte
 STEP = 5  # seconds per point of the rate
 LATE = 20  # the VPN container is read every 20 s: the rate ends that long ago, or it would seem to drop
-RANGES = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
+RANGES = {"1h": 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 BUCKET = 300
 COARSE = 3600  # older than two days, sums are kept per hour
 CARRIER = ipaddress.ip_network("100.64.0.0/10")  # also the tailnet

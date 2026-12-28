@@ -51,12 +51,12 @@ const when = (t) => new Date(t * 1000).toLocaleString(undefined, {
 const count = (n, one, many) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 const minutes = (s) => (s < 5400 ? `${Math.floor(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
 const uptime = (s) => (s < 7200 ? count(Math.round(s / 60), "minute", "minutes") : s < 172800 ? `${Math.round(s / 3600)} hours` : `${Math.floor(s / 86400)} days`);
-const PLAIN = { live: "last 5 minutes", "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days" };
+const PLAIN = { live: "last 5 minutes", "1h": "last hour", "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days" };
 
 // ── Drawing ──
 // Every few seconds there is news. The page is not built anew for it: what is there stays and only changes
 // where it differs, so focus, a finger on it, copied text and the place on the page survive.
-const HANDLERS = ["onclick", "onpointerenter", "onpointerleave"];
+const HANDLERS = ["onclick", "onpointerenter", "onpointerleave", "onpointermove", "onpointerdown"];
 
 function become(old, now) {
   if (old.nodeType === Node.TEXT_NODE) {
@@ -456,8 +456,10 @@ function meter(share) {
   return m;
 }
 
-function tile(name, big, unit, picture, below, hot) {
-  const t = el("div", hot ? "tile hot" : "tile"), b = el("b", "", big);
+function tile(kind, name, big, unit, picture, below, hot) {
+  const t = button("", () => openPop(kind, kind === "disk" ? name : undefined)), b = el("b", "", big);
+  t.className = hot ? "tile hot" : "tile";
+  t.setAttribute("aria-haspopup", "dialog");
   b.append(" ", el("small", "", unit));
   t.append(el("p", "", name), b, picture, el("p", "", below));
   return t;
@@ -477,11 +479,11 @@ function tiles() {
   const most = (key) => state.services.filter((s) => s[key] != null).sort((a, b) => b[key] - a[key])[0];
   const cpu = most("cpu"), ram = most("ram"), [ramUsed, ramUnit] = size(h.ram), [rx, rxUnit] = size(net?.rx ?? 0);
   return [
-    tile("CPU", h.cpu == null ? "…" : percent(h.cpu).replace(" %", ""), "%", meter((h.cpu ?? 0) / 100), cpu?.cpu >= 0.5 ? `${cpu.name} ${percent(cpu.cpu)}` : "nothing busy", h.cpuMinute >= HIGH.cpu),
-    tile("RAM", ramUsed, `${ramUnit} of ${bytes(h.ramTotal)}`, meter(h.ram / h.ramTotal), ram ? `${ram.name} ${bytes(ram.ram)}` : "", (100 * h.ram) / h.ramTotal >= HIGH.ram),
-    net ? tile("Internet", rx, `${rxUnit}/s down`, spark(net), `${bytes(net.tx)}/s up`) : tile("Internet", "…", "", meter(0), "no data"),
+    tile("cpu", "CPU", h.cpu == null ? "…" : percent(h.cpu).replace(" %", ""), "%", meter((h.cpu ?? 0) / 100), cpu?.cpu >= 0.5 ? `${cpu.name} ${percent(cpu.cpu)}` : "nothing busy", h.cpuMinute >= HIGH.cpu),
+    tile("ram", "RAM", ramUsed, `${ramUnit} of ${bytes(h.ramTotal)}`, meter(h.ram / h.ramTotal), ram ? `${ram.name} ${bytes(ram.ram)}` : "", (100 * h.ram) / h.ramTotal >= HIGH.ram),
+    net ? tile("net", "Internet", rx, `${rxUnit}/s down`, spark(net), `${bytes(net.tx)}/s up`) : tile("net", "Internet", "…", "", meter(0), "no data"),
     ...(state.ups ? [battery(state.ups)] : []),
-    ...h.disks.map((d) => { const [n, u] = size(d.free); return tile(d.name, n, `${u} free`, meter(d.used / d.total), `${Math.round((100 * d.used) / d.total)} % used`, (100 * d.used) / d.total >= HIGH.disk); }),
+    ...h.disks.map((d) => { const [n, u] = size(d.free); return tile("disk", d.name, n, `${u} free`, meter(d.used / d.total), `${Math.round((100 * d.used) / d.total)} % used`, (100 * d.used) / d.total >= HIGH.disk); }),
   ];
 }
 
@@ -489,7 +491,295 @@ function tiles() {
 function battery(u) {
   const m = meter(u.charge / 100);
   m.classList.add(u.charge <= u.low + 10 ? "empty" : u.charge < 50 ? "half" : "full");
-  return tile("UPS", String(u.charge), "% charged", m, u.onBattery ? `on battery, ${minutes(u.runtime)}` : `${u.watts} W, for ${minutes(u.runtime)}`, u.onBattery);
+  return tile("ups", "UPS", String(u.charge), "% charged", m, u.onBattery ? `on battery, ${minutes(u.runtime)}` : `${u.watts} W, for ${minutes(u.runtime)}`, u.onBattery);
+}
+
+// ── The tiles' pop-ups: what they showed over time, and what takes the space ──
+const RANGE = { "1h": "1 h", "24h": "24 h", "7d": "7 days", "30d": "30 days" };
+const rate = (n) => `${bytes(n)}/s`, watt = (n) => `${Math.round(n)} W`;
+const POPS = {
+  cpu: { title: "CPU", say: percent, now: () => [state.host.cpu], lines: ["whole NAS"], by: "By service, average" },
+  ram: { title: "RAM", say: bytes, now: () => [state.host.ram], lines: ["without file cache"], by: "By service, average" },
+  net: { title: "Internet", say: rate, now: () => [state.net?.rx, state.net?.tx], lines: ["down", "up"], by: "By service, down and up" },
+  ups: { title: "UPS", say: watt, now: () => [state.ups?.watts], lines: ["load"], by: "Power cuts" },
+};
+let pop = null; // { kind, disk, data, error, at: a moment in the graph, path: folders opened, pick: a rectangle }
+let popRange = "24h", popTurn = 0;
+
+function openPop(kind, disk) {
+  pop = { kind, disk, path: [] };
+  $("pop").showModal(); // first: the rectangles need its width
+  $("pop").scrollTop = 0;
+  drawPop();
+  loadPop();
+}
+
+async function loadPop() {
+  const turn = ++popTurn, mine = pop;
+  try {
+    const data = await call(mine.disk ? `/api/space?disk=${encodeURIComponent(mine.disk)}` : `/api/history?metric=${mine.kind}&range=${popRange}`);
+    if (turn !== popTurn || pop !== mine) return;
+    Object.assign(pop, { data, error: null });
+  } catch (e) {
+    if (turn !== popTurn || pop !== mine) return;
+    pop.error = e.signedOut ? "You are signed out." : e.message;
+  }
+  drawPop();
+}
+
+function drawPop() {
+  if (!pop || !state) return;
+  $("pop-h").textContent = POPS[pop.kind]?.title ?? "What takes the space";
+  const tabs = pop.disk ? state.host.disks.map((d) => [d.name, d.name]) : Object.entries(RANGE);
+  fill($("pop-tabs"), tabs.map(([v, text]) => {
+    const b = button(text, () => {
+      if (pop.disk) return openPopAgain(v);
+      popRange = v;
+      Object.assign(pop, { data: null, at: null });
+      drawPop();
+      loadPop();
+    });
+    b.setAttribute("aria-pressed", v === (pop.disk ?? popRange));
+    return b;
+  }));
+  fill($("pop-body"), pop.disk ? space() : past());
+}
+
+function openPopAgain(disk) {
+  pop = { kind: "disk", disk, path: [] };
+  drawPop();
+  loadPop();
+}
+
+// Four steps of a round number, from zero to above the highest point.
+function steps(most) {
+  const unit = 10 ** Math.floor(Math.log10(most / 4)), by = [1, 2, 2.5, 5, 10].find((x) => x * unit * 4 >= most * 0.999) * unit;
+  return [4, 3, 2, 1, 0].map((i) => i * by);
+}
+
+function past() {
+  const p = POPS[pop.kind], d = pop.data, now = p.now(), out = [];
+  const figure = (name, values, big) => {
+    const f = el("div", big ? "now" : "");
+    f.append(el("p", "", name), ...values.map((v) => el("b", "", v == null ? "…" : p.say(v))));
+    return f;
+  };
+  const figures = el("div", "figures");
+  figures.append(figure("now", now, true), figure("average", d?.average ?? now.map(() => null)), figure("highest minute", d?.peak ?? now.map(() => null)));
+  out.push(figures);
+  if (pop.error) return [...out, el("p", "note", `${pop.error}.`)];
+  out.push(graph(p, d));
+  if (d?.first == null || d.first > d.since + 2 * d.step) out.push(el("p", "note", !d ? "Loading" : d.first ? `Recorded since ${when(d.first)}.` : "Nothing recorded yet."));
+  if (!d) return out;
+
+  out.push(el("h3", "", p.by));
+  if (pop.kind === "ups") {
+    if (!d.cuts.length) out.push(el("p", "", "None in this time."));
+    for (const [t, min] of d.cuts.slice(-12).reverse()) {
+      const row = el("div", "by");
+      row.append(el("span", "nm", when(t)), el("span"), el("span", "n", count(min, "minute", "minutes")));
+      out.push(row);
+    }
+    return out;
+  }
+  const sum = (x) => x[1] + (x[2] ?? 0), items = d.items.slice(0, 8), rest = d.items.slice(8), most = items[0] ? sum(items[0]) : 1;
+  if (rest.length) items.push([`${rest.length} others`, ...[1, 2].slice(0, now.length).map((i) => rest.reduce((n, x) => n + x[i], 0))]);
+  if (!items.length) out.push(el("p", "", "Nothing recorded yet."));
+  for (const [name, ...values] of items) {
+    const row = el("div", values.length > 1 ? "by two" : "by"), rail = el("span", "rail");
+    values.forEach((v, i) => {
+      const bar = el("i", `l${i}`);
+      bar.style.width = `${Math.min(100, (100 * v) / (most || 1))}%`;
+      rail.append(bar);
+    });
+    row.append(el("span", "nm", name), rail, el("span", "n", values.map((v) => (pop.kind === "net" ? bytes(v) : p.say(v))).join(" / ")));
+    out.push(row);
+  }
+  return out;
+}
+
+function graph(p, d) {
+  const box = el("div", "graph"), marks = el("div", "marks"), area = el("div", "area"), below = el("div", "below"), said = el("p", "said");
+  const points = d?.points ?? [], rows = p.lines.map((_, i) => points.map((x) => [x[0], x[i + 1] ?? 0]));
+  const levels = steps(Math.max(...rows.flat().map((x) => x[1]), pop.kind === "cpu" ? 4 : pop.kind === "net" ? 4000 : pop.kind === "ups" ? 40 : 4e9));
+  marks.append(...levels.map((v) => el("span", "", v ? p.say(v) : "0")));
+  const s = svg("svg", { viewBox: "0 0 1000 200", preserveAspectRatio: "none", role: "img", "aria-label": `${p.title}, ${PLAIN[popRange]}` });
+  s.append(svg("path", { class: "grid", d: [0, 50, 100, 150, 200].map((y) => `M0 ${y}H1000`).join("") }));
+  if (d) {
+    const x = (t) => ((1000 * (t - d.since)) / (d.until - d.since - d.step)).toFixed(1), y = (v) => (200 - (200 * v) / levels[0]).toFixed(1);
+    for (const [t, min] of d.cuts ?? []) s.append(svg("path", { class: "cut", d: `M${x(t)} 0H${Math.max(x(t + min * 60), +x(t) + 3)}V200H${x(t)}Z` }));
+    rows.forEach((row, i) => {
+      // What was not recorded stays empty.
+      const parts = [];
+      for (const q of row) {
+        const last = parts.at(-1)?.at(-1);
+        if (last && q[0] - last[0] <= 2.5 * d.step) parts.at(-1).push(q);
+        else parts.push([q]);
+      }
+      const line = (part) => (part.length > 1 ? part : [part[0], [part[0][0] + d.step / 2, part[0][1]]]).map(([t, v]) => `${x(t)} ${y(v)}`).join("L");
+      if (!i) s.append(svg("path", { class: "under", d: parts.map((part) => `M${x(part[0][0])} 200L${line(part)}V200Z`).join("") }));
+      s.append(svg("path", { class: `l${i}`, d: parts.map((part) => `M${line(part)}`).join("") }));
+    });
+    const at = pop.at == null ? null : points.reduce((a, b) => (Math.abs(b[0] - pop.at) < Math.abs(a[0] - pop.at) ? b : a), points[0]);
+    if (at) s.append(svg("path", { class: "at", d: `M${x(at[0])} 0V200` }));
+    const day = popRange === "7d" || popRange === "30d";
+    for (const i of [0, 1, 2, 3, 4]) {
+      const t = new Date(1000 * (d.since + (i * (d.until - d.since - d.step)) / 4));
+      below.append(el("span", "", i === 4 ? "now" : day ? t.toLocaleDateString(undefined, { day: "numeric", month: "short" }) : t.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })));
+    }
+    if (at) said.append(el("b", "", `${when(at[0])}: ${p.lines.map((name, i) => `${p.say(at[i + 1] ?? 0)}${p.lines.length > 1 ? ` ${name}` : ""}`).join(", ")}`));
+    area.onpointermove = area.onpointerdown = (e) => {
+      const r = $("pop-body").querySelector(".area").getBoundingClientRect();
+      pop.at = d.since + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (d.until - d.since - d.step);
+      drawPop();
+    };
+    area.onpointerleave = (e) => { if (e.pointerType === "mouse" && pop) { pop.at = null; drawPop(); } };
+  }
+  if (!said.childNodes.length) p.lines.forEach((name, i) => { const k = el("span"); k.append(el("i", `l${i}`), name); said.append(k); });
+  area.append(s);
+  box.append(said, marks, area, el("span"), below);
+  return box;
+}
+
+// Rectangles as square as they get (Bruls, Huizing, van Wijk). `list`: { size }, biggest first.
+function squares(list, x, y, w, h) {
+  const out = [], per = (w * h) / list.reduce((n, a) => n + a.size, 0);
+  for (let i = 0; i < list.length && w > 0.5 && h > 0.5;) {
+    const side = Math.min(w, h), row = [];
+    let area = 0, worst = Infinity;
+    while (i + row.length < list.length) {
+      const a = list[i + row.length].size * per, all = area + a, most = row[0] ?? a;
+      const next = Math.max((most * side * side) / (all * all), (all * all) / (a * side * side));
+      if (next > worst) break;
+      row.push(a);
+      area = all;
+      worst = next;
+    }
+    const deep = area / side;
+    let along = 0;
+    for (const a of row) {
+      const long = a / deep;
+      out.push({ ...(w >= h ? { x, y: y + along, w: deep, h: long } : { x: x + along, y, w: long, h: deep }), of: list[i++] });
+      along += long;
+    }
+    if (w >= h) { x += deep; w -= deep; } else { y += deep; h -= deep; }
+  }
+  return out;
+}
+
+const folder = ([name, size, inside], up) => {
+  const f = { name, size, up, kids: [] };
+  if (Array.isArray(inside)) f.kids = inside.map((k) => folder(k, f));
+  else f.name = `${inside.toLocaleString("en")} smaller ones`;
+  return f;
+};
+const COLOURS = 6;
+
+// What gets a colour of its own: the folders here; the one that has more than half of it all is opened already.
+function parts(disk) {
+  const into = pop.path.at(-1);
+  let list = into ? into.kids : pop.data.folders.map((f) => folder(f));
+  if (!into) {
+    const all = list.reduce((n, f) => n + f.size, 0), big = list[0];
+    if (big?.size > all / 2 && big.kids.some((k) => k.kids.length)) list = [...big.kids, ...list.slice(1)];
+    if (disk.used - all > disk.used / 100) list.push({ name: "Snapshots and the rest", size: disk.used - all, kids: [], rest: true });
+  } else if (!list.some((f) => f.kids.length)) return [{ ...into, colour: into.colour ?? 0, open: true }];
+  list.sort((a, b) => b.size - a.size);
+  const own = list.filter((f) => !f.rest).slice(0, COLOURS), others = list.filter((f) => !f.rest && !own.includes(f)), rest = list.filter((f) => f.rest);
+  own.forEach((f, i) => { f.colour = i; });
+  if (others.length) own.push({ name: others.length === 1 ? others[0].name : `${others.length} others`, size: others.reduce((n, f) => n + f.size, 0), kids: others, colour: "other" });
+  return [...own, ...rest.map((f) => ({ ...f, colour: "rest" }))];
+}
+
+const much = (n) => (n >= 1e12 ? `${(n / 1e12).toFixed(1)} TB` : bytes(n));
+const trail = (f) => (f.up ? `${trail(f.up)} / ${f.name}` : f.name);
+let rects = []; // what is under the finger, by data-i
+
+function space() {
+  const disk = state.host.disks.find((d) => d.name === pop.disk), d = pop.data, out = [];
+  if (!disk) return [el("p", "", "This disk isn't there.")];
+  const share = (n) => `${n < disk.total / 200 ? "under 1" : Math.round((100 * n) / disk.total)} %`;
+  const facts = [`${much(disk.used)} of ${much(disk.total)} used, ${much(disk.free)} free`];
+  if (d?.week != null) facts.push(Math.abs(d.week) < disk.total / 5000 ? "hardly changing" : `about ${much(Math.abs(d.week))} ${d.week > 0 ? "more" : "less"} every week`);
+  out.push(el("p", "facts", `${facts.join(", ")}.`));
+  if (pop.error) return [...out, el("p", "note", `${pop.error}.`)];
+  if (!d) return [...out, el("p", "note", "Loading")];
+  if (!d.folders) return [...out, el("p", "note", "The folders are counted at night, once a week. The first count is still to come.")];
+
+  const list = parts(disk), into = pop.path.at(-1), whole = into?.size ?? disk.used + disk.free;
+  const look = (f) => () => { pop.path.push(f); pop.pick = null; drawPop(); };
+  const opens = (f) => !f.open && !f.rest && f.kids.length > 0;
+  if (into) {
+    const crumbs = el("div", "crumbs");
+    [null, ...pop.path].forEach((f, i, all) => {
+      if (i) crumbs.append(el("span", "", "/"));
+      crumbs.append(i === all.length - 1 ? el("b", "", f.name) : button(f?.name ?? pop.disk, () => { pop.path.length = i; pop.pick = null; drawPop(); }));
+    });
+    crumbs.append(el("span", "n", `${much(into.size)}, ${share(into.size)}`));
+    out.push(crumbs);
+  }
+  if (list.length > 1 || !into) {
+    const bar = el("div", "whole"), legend = el("div", "legend");
+    for (const f of [...list, ...(into ? [] : [{ name: "Free", size: disk.free, kids: [], colour: "free" }])]) {
+      const piece = el("i", `c-${f.colour}`), k = opens(f) ? button("", look(f)) : el("span");
+      piece.style.width = `${(100 * f.size) / whole}%`;
+      bar.append(piece);
+      k.append(el("i", `c-${f.colour}`), el("span", "nm", f.name), el("span", "n", much(f.size)));
+      legend.append(k);
+    }
+    out.push(bar, legend);
+  }
+
+  const said = el("p", "said");
+  said.id = "pick";
+  said.append(...picked());
+  const map = el("div", "rects"), w = $("pop-body").clientWidth, h = w < 600 ? 460 : 440;
+  map.setAttribute("role", "img");
+  map.setAttribute("aria-label", `Rectangles, each as large as its folder: ${list.slice(0, 6).map((f) => `${f.name} ${much(f.size)}`).join(", ")}`);
+  map.style.height = `${h}px`;
+  rects = [];
+  for (const g of squares(list, 0, 0, w, h)) {
+    const f = g.of, pad = list.length > 1 ? 2 : 0;
+    const inside = f.kids.length ? squares([...f.kids].sort((a, b) => b.size - a.size), g.x + pad, g.y + pad, g.w - 2 * pad, g.h - 2 * pad) : [{ ...g, x: g.x + pad, y: g.y + pad, w: g.w - 2 * pad, h: g.h - 2 * pad, of: f }];
+    for (const r of inside) {
+      if (r.w < 2.5 || r.h < 2.5) continue; // too small to see
+      const e = el("div", `c-${f.colour}`), lines = Math.floor((r.h - 26) / 17);
+      Object.assign(e.style, { left: `${r.x.toFixed(1)}px`, top: `${r.y.toFixed(1)}px`, width: `${(r.w - 1.5).toFixed(1)}px`, height: `${(r.h - 1.5).toFixed(1)}px` });
+      e.dataset.i = rects.push({ of: r.of, group: opens(f) ? f : null }) - 1;
+      if (r.w > 62 && lines > 0) {
+        const name = el("b", "", r.of.name);
+        name.style.webkitLineClamp = String(lines);
+        e.className += " named";
+        e.append(name, el("small", "", much(r.of.size)));
+      }
+      map.append(e);
+    }
+  }
+  map.onpointermove = map.onpointerdown = (e) => {
+    const r = rects[e.target.closest("[data-i]")?.dataset.i];
+    if (!r || r.of === pop.pick?.of) return;
+    pop.pick = { ...r, open: r.group && look(r.group) };
+    fill($("pick"), picked());
+  };
+  out.push(said, map);
+  if (list.length === 1 && list[0].kids.length) {
+    out.push(el("h3", "", "The biggest"));
+    for (const f of list[0].kids.slice(0, 12)) {
+      const row = el("div", "by"), rail = el("span", "rail"), bar = el("i", `c-${list[0].colour}`);
+      bar.style.width = `${(100 * f.size) / list[0].kids[0].size}%`;
+      rail.append(bar);
+      row.append(el("span", "nm", f.name), rail, el("span", "n", much(f.size)));
+      out.push(row);
+    }
+  }
+  out.push(el("p", "note", `Counted ${when(d.at)}, once a week. Files with two names count once.`));
+  return out;
+}
+
+function picked() {
+  const k = pop.pick;
+  if (!k) return [el("span", "", "Tap one for its name and size.")];
+  return [el("b", "", `${trail(k.of)}: ${much(k.of.size)}`), ...(k.open ? [button(`Look into ${k.group.name}`, k.open)] : [])];
 }
 
 // ── Who is watching ──
@@ -595,6 +885,7 @@ function drawState() {
   $("watch").hidden = !state.watching;
   if (state.watching) fill($("watching"), watching());
   drawServices();
+  if (pop && !pop.disk) drawPop();
 }
 
 // ── Setting up ──
@@ -619,8 +910,13 @@ $("sort").onchange = (e) => { sort = e.target.value; if (state) drawServices(); 
 $("find").oninput = (e) => { find = e.target.value; if (state) drawServices(); };
 $("map").onpointermove = $("map").onpointerdown = point;
 $("map").onpointerleave = leave;
+$("pop-x").onclick = () => $("pop").close();
+$("pop").onclick = (e) => { if (e.target === $("pop")) $("pop").close(); }; // beside it
+$("pop").onclose = () => { if (!$("pop").open) pop = null; }; // it comes late: the next one may be open already
+setInterval(() => { if (pop && !pop.disk && !document.hidden) loadPop(); }, 60000);
 let columns = 0;
 addEventListener("resize", () => {
+  if (pop) drawPop();
   const n = innerWidth < 700 ? 1 : innerWidth < 1240 ? 2 : 3;
   if (state && n !== columns) drawServices();
   columns = n;
