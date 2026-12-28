@@ -47,6 +47,7 @@
     ./dashboard.nix # nas.internal.abdinghoff.org: health, restarts, traffic map (LAN and tailnet)
     ./dashboard-services.nix # what it lists and may restart
     ./sso-paperless.nix
+    ./sso-jellyfin.nix
     ./cutover.nix # ownership list, first-boot units and helper (installer RUNBOOK)
     ./auto-deploy.nix # pull deploys from FlakeHub (AUTO-DEPLOY.md)
     ./auto-deploy-github.nix # the deployer's GitHub App token (deployments: write on this repo)
