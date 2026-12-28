@@ -78,7 +78,16 @@ with subtest("linking once, then logging in through Authelia is the same Paperle
     assert got["user"] and got["user"]["username"] == "ali", got
     assert users() == before, users()
 
+with subtest("Swift Paperless on an iPhone or iPad: the same user; a caught code is worth nothing"):
+    got = browser("app", "alice")
+    assert got.get("user") == "ali", got
+    got = browser("app-stolen-code", "alice")
+    assert got.get("token") in (400, 401), got
+    assert users() == before, users()
+
 with subtest("without the group: refused by Authelia"):
+    got = browser("app", "bob")
+    assert "access_denied" in str(got.get("error")), got
     got = browser("login", "bob")
     assert got["me"] is None and any("access_denied" in h for h in got["history"]), got
     assert users() == before, users()

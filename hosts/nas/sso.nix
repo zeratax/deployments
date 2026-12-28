@@ -113,8 +113,9 @@ in
               description = "The LLDAP group that may use the app.";
             };
             secretDigest = lib.mkOption {
-              type = lib.types.str;
-              description = "pbkdf2 digest of the client secret (`authelia crypto hash generate pbkdf2`).";
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description = "pbkdf2 digest of the client secret (`authelia crypto hash generate pbkdf2`). null: a public client, without a secret, for apps on phones.";
             };
             settings = lib.mkOption {
               type = lib.types.attrsOf lib.types.anything;
@@ -257,12 +258,14 @@ in
               id: c:
               {
                 client_id = id;
-                client_secret = c.secretDigest;
+                client_secret = if c.secretDigest == null then "" else c.secretDigest;
+                public = c.secretDigest == null;
                 authorization_policy = id;
                 consent_mode = "implicit"; # our own apps: no "allow access?" page
                 require_pkce = true;
                 pkce_challenge_method = "S256";
               }
+              // lib.optionalAttrs (c.secretDigest == null) { token_endpoint_auth_method = "none"; }
               // c.settings
             ) cfg.oidcClients;
           };
