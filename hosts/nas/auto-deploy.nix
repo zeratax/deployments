@@ -324,6 +324,7 @@ in
       type = lib.types.listOf lib.types.str;
       default = [
         "immich"
+        "jellyfin"
         "paperless-ngx"
       ];
       description = "Closure names whose new version migrates its database on the first start. Once a release that changes one is running, a failed unit doesn't roll it back: the old version can't read the migrated database. Losing sshd or the network still does.";

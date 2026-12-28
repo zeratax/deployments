@@ -56,12 +56,9 @@ in
       under "Media" [
         {
           name = "Jellyfin";
-          containers = [ "jellyfin" ];
+          units = [ "jellyfin" ];
           probe = "${local 8096}/health";
-          versionFrom = [
-            "${local 8096}/System/Info/Public"
-            "Version"
-          ];
+          version = v s.jellyfin.package;
           url = "https://media.dmnd.sh";
         }
         {
@@ -304,7 +301,7 @@ in
           name = "Docker";
           units = [ "docker" ];
           version = v config.virtualisation.docker.package;
-          core = "Restart Docker? Every container restarts: Jellyfin, downloads, speech and more.";
+          core = "Restart Docker? Every container restarts: downloads, Sonarr, Radarr, speech and more.";
         }
         {
           name = "PostgreSQL";
@@ -326,7 +323,7 @@ in
         {
           name = "NAS watchdog";
           containers = [ "nas-watchdog" ];
-          note = "Sends a push when the NAS has a problem, also when Jellyfin, Sonarr, Radarr, the VPN or a download client is stopped here.";
+          note = "Sends a push when the NAS has a problem, also when Sonarr, Radarr, the VPN or a download client is stopped here.";
           core = "Restart the watchdog?";
         }
       ];
