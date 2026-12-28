@@ -4,6 +4,8 @@ real pictures would show who the house talks to and what it watches.
   demo=$(nix build --no-link --print-out-paths .#nixosConfigurations.nas.config.system.build.nas-dashboard-demo)
   $demo serve [outage]      http://127.0.0.1:8791
   $demo shots <folder>      desktop and phone, dark and light, healthy and with an outage
+  $demo check               does the page stay put while its data changes? In WebKit (iPhones) and Chromium;
+                            also the VM-less test `dashboard-page`
 """
 
 import json
@@ -15,6 +17,8 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from web import HEADERS
 
 PORT = 8791
 PLACES = [("DE", "Berlin", 52.52, 13.4), ("NL", "Amsterdam", 52.37, 4.9), ("GB", "London", 51.5, -0.13), ("FR", "Paris", 48.86, 2.35),
@@ -52,6 +56,8 @@ def state(cfg, outage, watching=True):
         "host": {"cpu": 91.0 if outage else 14.0, "cpuMinute": 88.0 if outage else 13.0, "cpus": 12, "ram": 29e9 if outage else 13e9, "ramTotal": 33e9, "uptime": 12 * 86400,
                  "disks": [{"name": d["name"], "total": 4e13 if i == 0 else 4e12, "used": 3.7e13 if i == 0 else 5.6e11,
                             "free": 3e12 if i == 0 else 3.4e12} for i, d in enumerate(cfg["disks"])]},
+        "ups": {"charge": 64 if outage else 100, "runtime": 1500 if outage else 2640, "low": 15, "onBattery": outage, "since": now - 600 if outage else None,
+                "replace": False, "watts": 65},
         "watching": {
             "now": [
                 {"user": "Anna", "title": "The Long Winter", "series": "Northern Lights", "season": 2, "episode": 5, "device": "Living room TV",
@@ -64,6 +70,20 @@ def state(cfg, outage, watching=True):
     }
 
 
+LONG = ["Sky", "A Very Long Company Name for Broadband and Internet Services Private Limited", "Example", "Another Rather Long Name of a Network, Inc."]
+
+
+def moving(t, turn):
+    """Another picture at every request: other networks, other services, longer and shorter, more and fewer."""
+    r = random.Random(turn)
+    r.shuffle(t["rows"])
+    for x in t["rows"]:
+        x |= {"tx": int(r.paretovariate(0.8) * 1e6), "org": r.choice(LONG), "s": r.choice(["Jellyfin", "Speech input (Parakeet)", "Login (Authelia, LLDAP)", "Pi Roam"])}
+    t["rows"] = t["rows"][: r.randint(5, 34)]
+    t["tries"]["in"] = r.choice([0, 3, 4100])
+    return t
+
+
 def traffic(cfg):
     r, rows = random.Random(5), []
     for cc, city, lat, lon in PLACES:
@@ -71,18 +91,23 @@ def traffic(cfg):
             size = int(min(3e8, r.paretovariate(0.7) * 4e5))
             rows.append({"d": d, "s": s, "cc": cc, "city": city, "org": org, "lat": lat, "lon": lon, "n": r.randint(1, 9), "rx": size // 9, "tx": size,
                          "rate": size / 300, "peers": [f"203.0.113.{r.randint(1, 254)} tcp 443"], "more": 0})
-    return {"range": "live", "vpn": True, "ok": True, "rows": rows, "tries": {"in": 41, "out": 0}, "home": cfg["home"]}
+    return {"range": "live", "vpn": True, "ok": True, "rows": rows, "tries": {"in": 41, "out": 0}, "home": cfg["home"], "torrents": "qBittorrent"}
 
 
 class Handler(BaseHTTPRequestHandler):
-    cfg, outage, watching = None, False, True
+    cfg, outage, watching, moves = None, False, True, 0
 
     def do_GET(self):
         path = self.path.partition("?")[0]
         if path == "/api/state":
-            return self.send(json.dumps(state(self.cfg, self.outage, self.watching)).encode(), "application/json")
+            some = self.watching if not self.moves else Handler.moves % 3 > 0
+            return self.send(json.dumps(state(self.cfg, self.outage, some)).encode(), "application/json")
         if path == "/api/traffic":
-            return self.send(json.dumps(traffic(self.cfg)).encode(), "application/json")
+            t = traffic(self.cfg)
+            if self.moves:
+                Handler.moves += 1
+                t = moving(t, Handler.moves)
+            return self.send(json.dumps(t).encode(), "application/json")
         file = os.path.join(self.cfg["static"], os.path.basename(path) or "index.html")
         if not os.path.exists(file):
             return self.send_error(404)
@@ -95,6 +120,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, body, kind):
         self.send_response(200)
+        for k, v in HEADERS.items():
+            self.send_header(k, v)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -102,6 +129,51 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+
+WATCH = """() => {
+  const row = () => document.querySelector('#list [data-id="paperless"]');
+  const top = () => Math.round(row().getBoundingClientRect().top);
+  window.jumps = []; window.same = row(); let last = top(); const began = performance.now();
+  const look = () => { const t = top(); if (Math.abs(t - last) > 1) { jumps.push(`${t - last} px after ${Math.round((performance.now() - began) / 100) / 10} s`); last = t; } requestAnimationFrame(look); };
+  requestAnimationFrame(look);
+}"""
+
+
+def check():
+    """Someone reads in the services while the traffic above changes: their row must not move, nor be replaced."""
+    from playwright.sync_api import sync_playwright
+
+    bad = False
+    Handler.moves = 1
+    with sync_playwright() as p:
+        for engine in ("webkit", "chromium"):
+            browser = getattr(p, engine).launch(**({"executable_path": os.environ["CHROMIUM"], "args": ["--no-sandbox"]} if engine == "chromium" else {}))
+            for width, opened in ((390, False), (390, True), (820, False), (1500, False)):
+                phone = width < 1000
+                page = browser.new_context(viewport={"width": width, "height": 844}, is_mobile=phone, has_touch=phone, locale="en-GB").new_page()
+                wrong = []
+                page.on("pageerror", lambda e, w=wrong: w.append(str(e)))
+                page.on("console", lambda m, w=wrong: w.append(m.text) if m.type == "error" else None)
+                page.goto(f"http://127.0.0.1:{PORT}/")
+                page.wait_for_selector("#list .r")
+                page.evaluate("document.fonts.ready.then(() => 0)")
+                page.evaluate("""document.querySelector('#list [data-id="paperless"]').scrollIntoView({ block: "center" })""")
+                if opened:
+                    page.click('#list [data-id="paperless"] button')
+                page.wait_for_timeout(600)
+                page.evaluate(WATCH)
+                before = Handler.moves
+                page.wait_for_timeout(17000)
+                jumps, same = page.evaluate("[jumps, same.isConnected]")
+                wide = page.evaluate("document.documentElement.scrollWidth")
+                fine = not jumps and same and not wrong and wide <= width and Handler.moves - before >= 3
+                bad = bad or not fine
+                print(f"{engine} {width}{' opened' if opened else ''}: {'ok' if fine else 'WRONG'}, {Handler.moves - before} refreshes, jumps {jumps}, "
+                      f"row kept {same}, {wide} px wide, errors {wrong}", flush=True)
+                page.context.close()
+            browser.close()
+    return bad
 
 
 def shots(folder):
@@ -136,6 +208,9 @@ if __name__ == "__main__":
     if sys.argv[2:3] == ["shots"]:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         shots(sys.argv[3])
+    elif sys.argv[2:3] == ["check"]:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        sys.exit(check())
     else:
         print(f"http://127.0.0.1:{PORT}")
         server.serve_forever()

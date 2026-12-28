@@ -47,6 +47,8 @@
   sso-jellyfin = import ./sso-jellyfin.nix { inherit pkgs inputs; };
   # The dashboard's logic: connection table, attribution, sums, health, refusals (no VM).
   dashboard-unit = import ../dashboard-test.nix { inherit pkgs; };
+  # The dashboard's page in WebKit and Chromium: loads, fits, and doesn't jump while its data changes (no VM).
+  dashboard-page = import ../dashboard-page-test.nix { inherit pkgs; };
   # dashboard.nix for real: login through Authelia, start/stop/restart of units, user units and containers,
   # and whose connection is whose, also inside a VPN container's network.
   dashboard = import ./dashboard.nix { inherit pkgs inputs; };

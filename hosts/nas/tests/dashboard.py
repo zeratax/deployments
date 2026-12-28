@@ -146,6 +146,27 @@ with subtest("who is watching, from Jellystat's database, and only that"):
     assert "error" in body["watching"] and body["problems"] == [], body["watching"]
     nas.succeed("systemctl start postgresql.target")
 
+with subtest("the UPS: on mains, a power cut, and when it doesn't answer"):
+    def ups(until):
+        for _ in range(15):
+            body = client("alice", "GET", "/api/state")["body"]
+            if until(body):
+                return body
+            nas.sleep(2)
+        raise AssertionError(body["ups"], body["problems"])
+
+    assert ups(lambda b: b["ups"])["ups"] == {"charge": 100, "runtime": 2640, "low": 15, "onBattery": False, "since": None, "replace": False, "watts": 65}
+    nas.succeed("sed -i 's/ups.status: OL/ups.status: OB DISCHRG RB/; s/battery.charge: 100/battery.charge: 71/; s/2640/1500/' /var/lib/ups0.dev")
+    cut = ups(lambda b: b["ups"]["onBattery"])["ups"]
+    assert cut["charge"] == 71 and cut["runtime"] == 1500 and cut["replace"] and cut["since"] > 0, cut
+    nas.succeed("sed -i 's/ups.status: OB DISCHRG RB/ups.status: OL CHRG/' /var/lib/ups0.dev")
+    assert ups(lambda b: not b["ups"]["onBattery"])["ups"]["since"] is None
+    nas.succeed("systemctl stop upsd")
+    body = ups(lambda b: b["ups"] is None)
+    assert any("UPS doesn't answer" in p for p in body["problems"]), body["problems"]
+    nas.succeed("systemctl start upsd")
+    ups(lambda b: b["ups"] and not b["problems"])
+
 with subtest("stop, start, restart: a unit, a user unit, a container"):
     assert act("shop", "stop") == {"status": 200, "location": None, "body": {"ok": True}}
     nas.fail("systemctl is-active shop")

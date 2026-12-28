@@ -41,7 +41,9 @@ in
 {
   nas.dashboard = {
     vpnContainer = "gluetun";
+    torrents = "qBittorrent";
     watching = true;
+    ups = "ups0";
     disks = [
       {
         name = "Hard disks";
@@ -329,6 +331,16 @@ in
           probe = "tcp:127.0.0.1:445";
           version = v s.samba.package;
           core = "Restart the file shares? Open files and running copies are cut off.";
+        }
+        {
+          name = "UPS monitor";
+          units = [
+            "upsd"
+            "upsmon"
+          ];
+          probe = "tcp:127.0.0.1:3493";
+          version = v pkgs.nut;
+          core = "Restart the UPS monitor? A power cut goes unnoticed for a few seconds.";
         }
         {
           name = "NAS watchdog";
