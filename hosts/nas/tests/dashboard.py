@@ -17,13 +17,13 @@ def services():
     return {s["name"]: s for s in got["body"]["services"]}
 
 
-def wait_state(name, state):
+def wait_state(name, state, kind=None):
     for _ in range(30):
         s = services()[name]
-        if s["state"] == state:
+        if s["state"] == state and kind in (None, s["kind"]):
             return s
         nas.sleep(2)
-    raise AssertionError(f"{name} is not {state}: {s}")
+    raise AssertionError(f"{name} is not {state} {kind or ''}: {s}")
 
 
 def act(sid, action, user="alice", *headers):
@@ -55,6 +55,7 @@ with subtest("everything is up: units, a user unit, containers, one of them in t
     nas.succeed(
         "docker load < /etc/app.tar.gz",
         "docker run -d --name app --restart unless-stopped -p 127.0.0.1:8080:8080 test-app:1.5",
+        "docker run -d --name movies --restart unless-stopped -p 127.0.0.1:8003:8080 test-app:1.5",
         "docker run -d --name tunnel --cap-add NET_ADMIN test-app:1.5",
         "docker run -d --name downloads --network container:tunnel test-app:1.5 "
         "/bin/sh -c 'while :; do curl -s -o /dev/null --limit-rate 300k http://9.9.9.9:8000/big; sleep 1; done'",
@@ -102,7 +103,7 @@ with subtest("health, version and usage"):
     s = {x["name"]: x for x in got["services"]}
     assert got["me"] == "alice" and got["problems"] == [], got
     assert {n: x["state"] for n, x in s.items()} == {
-        "Shop": "ok", "Guest": "asleep", "Notes": "ok", "App": "ok", "Downloads": "ok", "VPN": "ok", "Caddy": "ok"}, s
+        "Shop": "ok", "Guest": "asleep", "Notes": "ok", "App": "ok", "Movies": "ok", "Downloads": "ok", "VPN": "ok", "Caddy": "ok"}, s
     assert s["Shop"]["version"] == "3.1" and s["App"]["version"] == "1.5.2", s
     for n in ("Shop", "Notes", "App", "Caddy"):
         assert s[n]["ram"] > 100_000 and s[n]["cpu"] is not None, s[n]
@@ -145,6 +146,27 @@ with subtest("started again by someone else: a later crash is a problem, not 'st
     act("vpn", "restart")
     assert nas.succeed("docker inspect -f '{{.State.Running}}' downloads").strip() == "false"
     nas.succeed("docker start downloads")
+
+with subtest("a service moves from its container to a unit: restart is for the one that runs"):
+    started = "docker inspect -f '{{.State.StartedAt}} {{.State.Running}}' movies"
+    old = nas.succeed(started)
+    assert services()["Movies"]["kind"] == "container"
+    assert act("movies", "restart")["status"] == 200
+    assert nas.succeed(started) != old
+    nas.succeed("docker update --restart=no movies", "docker stop -t 1 movies", "touch /var/lib/movies-native", "systemctl start movies")
+    wait_state("Movies", "ok", "unit")
+    old, pid = nas.succeed(started), nas.succeed("systemctl show -p MainPID --value movies")
+    assert act("movies", "restart")["status"] == 200
+    assert nas.succeed(started) == old and "false" in old
+    assert nas.succeed("systemctl show -p MainPID --value movies") != pid
+    act("movies", "stop")
+    wait_state("Movies", "stopped", "unit")
+    act("movies", "start")
+    wait_state("Movies", "ok")
+    assert nas.succeed(started) == old
+    # And back.
+    nas.succeed("rm /var/lib/movies-native", "systemctl stop movies", "docker start movies")
+    wait_state("Movies", "ok", "container")
 
 with subtest("Caddy's own restart cuts the answer off, and works"):
     old = nas.succeed("systemctl show -p MainPID --value caddy")

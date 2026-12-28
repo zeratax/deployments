@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import web
 from web import Probe, Usage, allowed, from_page, image_version, judge
@@ -39,6 +40,12 @@ class Judging(unittest.TestCase):
         self.assertEqual(self.judge(one, {"a.service": RUNS | now}, answers=True)[0], "ok")
         for status, state in (("Up 12 seconds", "busy"), ("Up About a minute (healthy)", "busy"), ("Up 2 minutes", "bad")):
             self.assertEqual(self.judge({"containers": ["app"]}, containers={"app": BOX | {"status": status}}, answers=False)[0], state)
+
+    def test_no_start_time_is_not_a_recent_start(self):
+        with mock.patch.object(web.time, "monotonic", lambda: 40.0):  # 40 s after booting
+            one = {"units": ["a.service"]}
+            self.assertEqual(self.judge(one, {"a.service": RUNS}, answers=False)[0], "bad")
+            self.assertEqual(self.judge(one, {"a.service": RUNS | {"ActiveEnterTimestampMonotonic": "30000000"}}, answers=False)[0], "busy")
 
     def test_stopped_on_purpose_is_no_problem(self):
         one, by = {"units": ["a.service"]}, {"by": "someone", "at": 1}

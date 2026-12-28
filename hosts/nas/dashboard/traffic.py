@@ -161,7 +161,7 @@ class Names:
     def __init__(self, cfg):
         self.units, self.boxes = {}, {}
         for s in cfg["services"]:
-            for u in s["units"] + s["userUnits"]:
+            for u in s["units"] + s["userUnits"] + s["successor"]:
                 self.units[u] = s["name"]
             for c in s["containers"]:
                 self.boxes[c] = s["name"]
