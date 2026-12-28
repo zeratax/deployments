@@ -4,7 +4,7 @@
 pkgs.testers.runNixOSTest {
   name = "nas-sso-paperless";
   nodes.nas =
-    { config, lib, ... }:
+    { lib, ... }:
     {
       imports = [
         ../sso-paperless.nix
@@ -17,13 +17,6 @@ pkgs.testers.runNixOSTest {
         (import ./fake-ha.nix { inherit inputs; }) # nas.notify (onFailure)
       ];
       _module.args.inputs = inputs;
-      nas.sso = {
-        # Digest of the client secret below.
-        oidcClients.paperless.secretDigest = "$pbkdf2-sha512$100000$xcX4vmYQsxbZeXW6IL5Sgg$5sX/7/ICd5cja4GgNpKbfCX4OqEsZvDu7YUNbxMTU4AAIXvr49h4FHgJCRbKIsrPErqifYROY3.G0abq1Tcptg";
-        paperless.envFile = "/etc/sso-test/paperless-oidc-env";
-      };
-      environment.etc."sso-test/paperless-oidc-env".text =
-        config.nas.sso.paperless.env "paperless-client-secret-for-the-test";
       environment.etc."sso-link.py".source = ./sso-link.py;
 
       # As ../caddy.nix sets it on the NAS: one proxy, two addresses.
