@@ -20,6 +20,7 @@ CFG = {
     "addresses": {"10.77.2.2": "VM: Archive Browser"},
     "sites": {"media.example.org": "Jellyfin"},
     "vpnContainer": "gluetun",
+    "torrents": "qBittorrent",
 }
 
 
@@ -129,6 +130,22 @@ class Attribution(unittest.TestCase):
         t, sockets = table(), {("tcp", 6881, ip("8.8.4.4"), 51413): f"/system.slice/docker-{'c' * 64}.scope"}
         c = self.see(t, "10.2.0.2", "8.8.4.4", 6881, 51413, ours=sockets, inside=True)
         self.assertEqual(c.service, "qBittorrent")
+
+    def test_too_short_to_ask_inside_the_vpn(self):
+        t = table()
+
+        def seen(*args, **kw):
+            return self.see(t, *args, ours={}, inside=True, **kw)
+
+        self.assertEqual(seen("10.2.0.2", "8.8.4.4", 5000, 51413).service, "qBittorrent")
+        self.assertEqual(seen("8.8.4.4", "10.2.0.2", 40000, 6881).service, "qBittorrent")
+        c = seen("10.2.0.2", "8.8.4.4", 5001, 563)
+        self.assertEqual((c.service, c.sure), ("VPN", False))
+        # Asked again in time, the socket decides.
+        c = self.see(t, "10.2.0.2", "8.8.4.4", 5001, 563, inside=True, ours={("tcp", 5001, ip("8.8.4.4"), 563): f"/system.slice/docker-{'a' * 64}.scope"})
+        self.assertEqual((c.service, c.sure), ("Sonarr", True))
+        # Outside the VPN nothing is guessed.
+        self.assertIsNone(self.see(t, "192.168.178.161", "8.8.4.4", 5002, 51413, ours={}).service)
 
     def test_forwarded_to_a_container(self):
         t = table()

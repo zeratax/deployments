@@ -26,24 +26,8 @@ let
   inherit (lib) mkOption types;
   python = pkgs.python3.withPackages (p: [ p.maxminddb ]);
 
-  plex = pkgs.ibm-plex.override { families = [ "mono" ]; };
-  subset = pkgs.python3.withPackages (p: [
-    p.fonttools
-    p.brotli
-  ]);
-
-  code = pkgs.runCommand "nas-dashboard" { nativeBuildInputs = [ subset ]; } ''
-    mkdir -p $out
-    cp ${./dashboard}/*.py ${./dashboard}/*.sql $out/
-    rm $out/test_*.py
-    cp -r ${./dashboard/static} $out/static
-    chmod u+w $out/static
-    # IBM Plex Mono, only the letters Western names need: the page loads nothing from other servers.
-    for weight in Regular SemiBold; do
-      pyftsubset ${plex}/share/fonts/truetype/IBMPlexMono-$weight.ttf --flavor=woff2 --layout-features='*' \
-        --unicodes=U+0020-017F,U+2010-2026,U+2190-2193,U+00B7 --output-file=$out/static/plex-$weight.woff2
-    done
-  '';
+  dashboard = import ./dashboard/package.nix { inherit pkgs; };
+  inherit (dashboard) code;
 
   # Names with `.service`, as systemd shows them.
   unit = n: if builtins.match ".*\\.(service|socket|target)" n != null then n else "${n}.service";
@@ -64,6 +48,8 @@ let
         user
         group
         vpnContainer
+        torrents
+        ups
         home
         disks
         keepDays
@@ -222,6 +208,11 @@ in
       default = "";
       description = "The container whose network the downloads share: their connections are read there.";
     };
+    torrents = mkOption {
+      type = types.str;
+      default = "";
+      description = "The name of the service that is the torrent client: the page can leave its traffic out.";
+    };
     unitNames = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -254,6 +245,11 @@ in
       type = types.listOf (types.attrsOf types.str);
       default = [ ];
       description = "{ name, path }: file systems whose free space the page shows.";
+    };
+    ups = mkOption {
+      type = types.str;
+      default = "";
+      description = "The UPS's name in NUT, whose server runs here (ups.nix); empty: none.";
     };
     watching = mkOption {
       type = types.bool;
@@ -336,10 +332,7 @@ in
     };
 
     # The page with made-up data: dashboard/demo.py.
-    system.build.nas-dashboard-demo = pkgs.writeShellScript "nas-dashboard-demo" ''
-      export CHROMIUM=${lib.getExe pkgs.chromium}
-      exec ${pkgs.python3.withPackages (p: [ p.playwright ])}/bin/python3 ${code}/demo.py ${settings} "$@"
-    '';
+    system.build.nas-dashboard-demo = dashboard.demo settings;
 
     systemd.services = {
       # The page's role in Jellystat's database, for the few columns it shows.

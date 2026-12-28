@@ -162,8 +162,33 @@ pkgs.testers.runNixOSTest {
         '';
       };
 
+      # NUT with its simulated UPS: it says what is in the file.
+      systemd.tmpfiles.rules = [
+        "C /var/lib/ups0.dev 0644 - - - ${pkgs.writeText "ups0.dev" ''
+          ups.status: OL
+          ups.load: 12
+          ups.realpower.nominal: 540
+          battery.charge: 100
+          battery.charge.low: 15
+          battery.runtime: 2640
+        ''}"
+      ];
+      power.ups = {
+        enable = true;
+        mode = "netserver";
+        ups.ups0 = {
+          driver = "dummy-ups";
+          port = "/var/lib/ups0.dev";
+          description = "simulated";
+          directives = [ "mode = dummy-once" ];
+        };
+        upsd.listen = [ { address = "127.0.0.1"; } ];
+        upsmon.enable = false;
+      };
+
       nas.dashboard = {
         watching = true;
+        ups = "ups0";
         vpnContainer = "tunnel";
         disks = [
           {

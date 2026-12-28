@@ -21,6 +21,9 @@ const button = (text, onclick) => {
 
 let state, traffic, trafficError, connection; // connection: what is wrong between here and the server
 let dir = "both", svc = "", range = "live", zoom = "World", sort = "group", find = "";
+// Torrents go everywhere at once: who doesn't want them on the map says so once per device.
+let torrents = true;
+try { torrents = localStorage.getItem("torrents") !== "hide"; } catch { /* a browser that keeps nothing */ }
 let open = null, ask = null, openDest = null, allDest = false;
 const pending = new Map(); // service id -> what we just asked for, until the server says so itself
 const failure = new Map(); // service id -> why an action failed
@@ -46,17 +49,70 @@ const when = (t) => new Date(t * 1000).toLocaleString(undefined, {
   ...(Date.now() / 1000 - t < 6 * 86400 ? { weekday: "short" } : { day: "numeric", month: "short" }), hour: "2-digit", minute: "2-digit",
 });
 const count = (n, one, many) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
+const minutes = (s) => (s < 5400 ? `${Math.floor(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
 const uptime = (s) => (s < 7200 ? count(Math.round(s / 60), "minute", "minutes") : s < 172800 ? `${Math.round(s / 3600)} hours` : `${Math.floor(s / 86400)} days`);
 const PLAIN = { live: "last 5 minutes", "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days" };
 
-// Replaces what is in a box, unless someone is copying text from it; the focus stays where it was.
+// ── Drawing ──
+// Every few seconds there is news. The page is not built anew for it: what is there stays and only changes
+// where it differs, so focus, a finger on it, copied text and the place on the page survive.
+const HANDLERS = ["onclick", "onpointerenter", "onpointerleave"];
+
+function become(old, now) {
+  if (old.nodeType === Node.TEXT_NODE) {
+    if (old.data !== now.data) old.data = now.data;
+    return;
+  }
+  for (const { name } of [...old.attributes]) if (!now.hasAttribute(name)) old.removeAttribute(name);
+  for (const { name, value } of now.attributes) if (name !== "style" && old.getAttribute(name) !== value) old.setAttribute(name, value);
+  // Not as an attribute: the page's own policy (web.py) forbids those.
+  if (old.style.cssText !== now.style.cssText) old.style.cssText = now.style.cssText;
+  for (const h of HANDLERS) if (old[h] !== now[h]) old[h] = now[h];
+  fill(old, [...now.childNodes]);
+}
+
+// `rows` are fresh elements. One with a data-id becomes the one that had it, the others go by their order.
 function fill(box, rows) {
-  const picked = getSelection();
-  if (!picked.isCollapsed && box.contains(picked.anchorNode)) return;
-  const at = document.activeElement, item = box.contains(at) ? at.closest("[data-id]") : null;
-  const id = item?.dataset.id, n = item ? [...item.querySelectorAll("button, a")].indexOf(at) : -1;
-  box.replaceChildren(...rows);
-  if (n >= 0) box.querySelector(`[data-id="${CSS.escape(id)}"]`)?.querySelectorAll("button, a")[n]?.focus({ preventScroll: true });
+  const id = (e) => e.dataset?.id, named = new Map();
+  for (const e of box.childNodes) if (id(e)) named.set(id(e), e);
+  let next = box.firstChild;
+  for (const now of rows) {
+    let old = id(now) ? named.get(id(now)) : next;
+    if (old && (old.nodeName !== now.nodeName || (!id(now) && id(old)))) old = undefined;
+    if (!old) box.insertBefore(now, next);
+    else {
+      if (old === next) next = next.nextSibling;
+      else box.insertBefore(old, next);
+      become(old, now);
+    }
+  }
+  while (next) {
+    const gone = next;
+    next = next.nextSibling;
+    gone.remove();
+  }
+}
+
+// What someone is reading stays where it is, also when something above gets taller. Pages scroll by whole
+// pixels: what is left over is made up for the next time, or it would add up.
+let left = 0;
+function steady(draw) {
+  if (scrollY < 1) return draw();
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; };
+  const row = [...document.querySelectorAll("#list [data-id] [data-id] [data-id]")].find(seen);
+  const part = row ?? [...document.querySelectorAll("body > *")].find(seen), before = part?.getBoundingClientRect().top;
+  draw();
+  if (!part?.isConnected) return;
+  const moved = part.getBoundingClientRect().top - before + left, whole = Math.round(moved);
+  left = moved - whole;
+  if (whole) scrollBy({ top: whole, behavior: "instant" });
+}
+
+// News waits until nobody is scrolling: changing the page then stops it under the finger.
+let scrolled = 0;
+for (const e of ["scroll", "touchmove"]) addEventListener(e, () => { scrolled = performance.now(); }, { passive: true });
+async function still() {
+  while (performance.now() - scrolled < 400) await new Promise((r) => setTimeout(r, 200));
 }
 
 // ── The server ──
@@ -73,8 +129,9 @@ async function call(path, body) {
 
 let misses = 0;
 async function loadState() {
+  let news;
   try {
-    state = await call("/api/state");
+    news = await call("/api/state");
     misses = 0;
     connection = null;
   } catch (e) {
@@ -82,7 +139,9 @@ async function loadState() {
     if (e.signedOut) connection = { signedOut: true };
     else if (misses > 1) connection = { text: `The dashboard doesn't answer (${e.message}). Trying again.` };
   }
-  drawState();
+  await still();
+  state = news ?? state;
+  steady(drawState);
 }
 
 let trafficTurn = 0;
@@ -90,6 +149,7 @@ async function loadTraffic() {
   const turn = ++trafficTurn;
   try {
     const t = await call(`/api/traffic?range=${range}`);
+    await still();
     if (turn !== trafficTurn) return; // the period was changed meanwhile
     traffic = t;
     trafficError = t.ok ? null : "The traffic data is not up to date.";
@@ -97,7 +157,7 @@ async function loadTraffic() {
     if (turn !== trafficTurn) return;
     trafficError = e.signedOut ? null : e.message;
   }
-  drawTraffic();
+  steady(drawTraffic);
 }
 
 // ── Traffic ──
@@ -105,7 +165,8 @@ const LAND = fetch("land.txt").then((r) => r.text());
 const VIEW = { World: [105, 12, 885, 308], Europe: [430, 45, 170, 75] }; // x, y, width, height that must be seen
 const at = (r) => [(r.lon + 180) / 0.36, (84 - r.lat) / 0.36];
 
-const ofDirection = () => (traffic?.rows ?? []).filter((r) => dir === "both" || r.d === dir);
+const hidden = (r) => !torrents && r.s === traffic.torrents && svc !== r.s; // picked by name it is wanted
+const ofDirection = () => (traffic?.rows ?? []).filter((r) => (dir === "both" || r.d === dir) && !hidden(r));
 
 function groups() {
   const all = new Map();
@@ -226,6 +287,7 @@ function destination(g) {
   row.append(b);
   if (openDest === g.key) {
     const ul = el("ul");
+    ul.append(el("li", "", `${g.org || "Unknown network"}, ${place(g)}: ${names.join(", ")}`));
     ul.append(el("li", "", `${bytes(g.rx)} received, ${bytes(g.tx)} sent, ${count(g.n, "connection", "connections")}`));
     for (const [p, s] of g.peers) {
       const [ip, proto, port] = p.split(" ");
@@ -300,7 +362,10 @@ function drawTraffic() {
     rows.push(more);
   }
   fill($("dest"), rows);
-  const notes = [];
+  const notes = [], without = (traffic?.rows ?? []).filter(hidden), sum = (key) => without.reduce((n, r) => n + r[key], 0);
+  $("torrents").hidden = !traffic?.torrents;
+  $("torrents").textContent = torrents ? "Hide torrents" : "Show torrents";
+  if (without.length) notes.push(`Torrents are hidden: ${bytes(sum("rx") + sum("tx"))} over ${count(sum("n"), "connection", "connections")}.`);
   if (range !== "live" && traffic?.first && traffic.first > Date.now() / 1000 - { "24h": 86400, "7d": 604800, "30d": 2592000 }[range]) notes.push(`Recorded since ${when(traffic.first)}.`);
   if (traffic?.tries.in && dir !== "out") notes.push(`${count(traffic.tries.in, "attempt", "attempts")} from outside got no answer or gave up, mostly scanners. Not on the map.`);
   if (traffic) notes.push(traffic.vpn ? "Downloads run through the VPN: the map shows their real destinations." : "The VPN can't be looked into right now: its downloads are missing.");
@@ -372,6 +437,14 @@ function alerts() {
     box.append(what);
     out.push(box);
   }
+  if (state.ups?.onBattery) {
+    const box = el("div", "down power"), what = el("div");
+    what.append(el("b", "", `About ${minutes(state.ups.runtime)} left`),
+      el("p", "", `The NAS has been running on the UPS since ${when(state.ups.since)}, now ${state.ups.charge} % charged. At ${state.ups.low} % it shuts itself down.`));
+    box.append(what);
+    out.unshift(box);
+  }
+  if (state.ups?.replace) warn("The UPS asks for a new battery.");
   for (const p of state.problems) warn(`${p}.`);
   return out;
 }
@@ -406,9 +479,17 @@ function tiles() {
   return [
     tile("CPU", h.cpu == null ? "…" : percent(h.cpu).replace(" %", ""), "%", meter((h.cpu ?? 0) / 100), cpu?.cpu >= 0.5 ? `${cpu.name} ${percent(cpu.cpu)}` : "nothing busy", h.cpuMinute >= HIGH.cpu),
     tile("RAM", ramUsed, `${ramUnit} of ${bytes(h.ramTotal)}`, meter(h.ram / h.ramTotal), ram ? `${ram.name} ${bytes(ram.ram)}` : "", (100 * h.ram) / h.ramTotal >= HIGH.ram),
-    net ? tile("Internet", rx, `${rxUnit}/s received`, spark(net), `${bytes(net.tx)}/s sent`) : tile("Internet", "…", "", meter(0), "no data"),
+    net ? tile("Internet", rx, `${rxUnit}/s down`, spark(net), `${bytes(net.tx)}/s up`) : tile("Internet", "…", "", meter(0), "no data"),
+    ...(state.ups ? [battery(state.ups)] : []),
     ...h.disks.map((d) => { const [n, u] = size(d.free); return tile(d.name, n, `${u} free`, meter(d.used / d.total), `${Math.round((100 * d.used) / d.total)} % used`, (100 * d.used) / d.total >= HIGH.disk); }),
   ];
+}
+
+// Here full is good: the whole meter has one colour.
+function battery(u) {
+  const m = meter(u.charge / 100);
+  m.classList.add(u.charge <= u.low + 10 ? "empty" : u.charge < 50 ? "half" : "full");
+  return tile("UPS", String(u.charge), "% charged", m, u.onBattery ? `on battery, ${minutes(u.runtime)}` : `${u.watts} W, for ${minutes(u.runtime)}`, u.onBattery);
 }
 
 // ── Who is watching ──
@@ -466,6 +547,7 @@ function service(s) {
 
 function table(title, rows) {
   const g = el("div", "group"), h = el("div", "cols");
+  g.dataset.id = `|${title}`;
   h.append(el("span"), el("b", "", title), el("span", "", "Version"), el("span", "", "CPU"), el("span", "", "RAM"));
   g.append(h, ...rows.map(service));
   return g;
@@ -492,7 +574,7 @@ function drawServices() {
     columns.forEach((c, i) => { const part = list.slice(i * each, (i + 1) * each); if (part.length) c.tables.push({ name: "Service", list: part }); });
   }
   $("list").style.setProperty("--n", n);
-  const rows = columns.filter((c) => c.tables.length).map((c) => { const d = el("div"); d.append(...c.tables.map((g) => table(g.name, g.list))); return d; });
+  const rows = columns.filter((c) => c.tables.length).map((c, i) => { const d = el("div"); d.dataset.id = `|${i}`; d.append(...c.tables.map((g) => table(g.name, g.list))); return d; });
   fill($("list"), rows.length ? rows : [el("p", "", "No service matches.")]);
 }
 
@@ -500,14 +582,16 @@ function drawState() {
   fill($("alerts"), alerts());
   if (!state) return;
   const n = (k) => state.services.filter((s) => kind(s) === k).length;
-  const down = state.services.filter((s) => s.state === "bad").length, wrong = down + state.failed.length + state.problems.length;
-  $("sum").textContent = !wrong ? "All services healthy" : wrong === down ? `${count(down, "service is", "services are")} down` : `${count(wrong, "thing needs", "things need")} attention`;
+  const down = state.services.filter((s) => s.state === "bad").length;
+  const wrong = down + state.failed.length + state.problems.length + (state.ups?.onBattery ? 1 : 0) + (state.ups?.replace ? 1 : 0);
+  const dark = state.ups?.onBattery; // nothing else matters as much: without power all of it stops
+  $("sum").textContent = dark ? "The power is out" : !wrong ? "All services healthy" : wrong === down ? `${count(down, "service is", "services are")} down` : `${count(wrong, "thing needs", "things need")} attention`;
   $("light").className = wrong ? "bad" : "ok";
-  document.title = wrong ? `(${wrong}) NAS` : "NAS";
-  $("sum2").textContent = [`${n("ok")} running`, n("busy") && `${n("busy")} changing`, n("stopped") && `${n("stopped")} stopped`, n("asleep") && `${n("asleep")} asleep until used`,
+  document.title = dark ? `Power out, ${minutes(state.ups.runtime)}` : wrong ? `(${wrong}) NAS` : "NAS";
+  $("sum2").textContent = [dark && wrong > 1 && `${count(wrong - 1, "other thing needs", "other things need")} attention`, `${n("ok")} running`, n("busy") && `${n("busy")} changing`, n("stopped") && `${n("stopped")} stopped`, n("asleep") && `${n("asleep")} asleep until used`,
     `up ${uptime(state.host.uptime)}`].filter(Boolean).join(", ");
   $("at").textContent = `updated ${new Date(state.at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
-  $("host").replaceChildren(...tiles());
+  fill($("host"), tiles());
   $("watch").hidden = !state.watching;
   if (state.watching) fill($("watching"), watching());
   drawServices();
@@ -524,6 +608,12 @@ function segment(box, items, set) {
 segment("dir", [["both", "Both"], ["in", "In"], ["out", "Out"]], (v) => { dir = v; drawTraffic(); });
 segment("zoom", [["World", "World"], ["Europe", "Europe"]], (v) => { zoom = v; leave(); drawTraffic(); });
 segment("range", [["live", "Live"], ["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"]], (v) => { range = v; openDest = null; press("range", v); wakeTraffic(); });
+$("torrents").onclick = () => {
+  torrents = !torrents;
+  try { localStorage.setItem("torrents", torrents ? "show" : "hide"); } catch { /* then only until the page is closed */ }
+  if (!torrents && svc === traffic?.torrents) svc = "";
+  drawTraffic();
+};
 $("svc").onchange = (e) => choose(e.target.value);
 $("sort").onchange = (e) => { sort = e.target.value; if (state) drawServices(); };
 $("find").oninput = (e) => { find = e.target.value; if (state) drawServices(); };

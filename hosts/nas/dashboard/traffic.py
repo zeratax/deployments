@@ -172,6 +172,8 @@ class Names:
         self.addresses = {ipaddress.ip_address(a): n for a, n in cfg["addresses"].items()}
         self.sites = cfg["sites"]
         self.vpn = cfg["vpnContainer"]
+        self.vpn_name = self.boxes.get(self.vpn, self.vpn)
+        self.torrents = cfg["torrents"]
         self.by_ip, self.by_id, self.tunnel = {}, {}, set()
 
     def containers(self, state):
@@ -293,6 +295,11 @@ class Table:
                 c.real = c.real or flow["assured"] or (o["packets"] >= 4 and r["packets"] >= 2)
             if not c.sure:
                 self.name(c, flow, inside, ours)
+            if inside and not c.service:
+                # Its socket was gone when we looked. Nearly always one of the many short visits between torrent
+                # clients: those are on any high port, or come in, which only the torrent client allows. The
+                # rest (news servers, DNS, the VPN's own checks) is on the well-known ones.
+                c.service = (c.d == "in" or c.port >= 1024) and self.names.torrents or self.names.vpn_name
             if ended:
                 c.ended = c.over = True
             return c

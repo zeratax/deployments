@@ -245,6 +245,7 @@ class Status:
         self.failed = {}  # unit -> since when
         self.bad = {}  # service -> since when
         self.no_watching = ""  # why not, when last tried
+        self.on_battery = None  # since when
 
     def loop(self):
         while True:
@@ -272,6 +273,31 @@ class Status:
             t.start()
         for t in threads:
             t.join(10)
+
+    def ups(self, now):
+        """What the UPS says, from NUT's server on this machine (reading takes no login). None: there is none."""
+        name = self.cfg["ups"]
+        if not name:
+            return None
+        with socket.create_connection(("127.0.0.1", 3493), 5) as s, s.makefile("rw", encoding="utf-8", newline="\n") as f:
+            f.write(f"LIST VAR {name}\n")
+            f.flush()
+            v = {}
+            for line in f:
+                if line.startswith("ERR"):  # e.g. DATA-STALE: the cable, or its driver
+                    raise OSError(line.strip())
+                if line.startswith("END"):
+                    break
+                part = line.split(" ", 3)
+                if part[0] == "VAR" and len(part) == 4:
+                    v[part[2]] = part[3].strip().strip('"')
+        status = v["ups.status"].split()
+        self.on_battery = (self.on_battery or now) if "OB" in status else None
+        return {
+            "charge": round(float(v["battery.charge"])), "runtime": int(float(v["battery.runtime"])),
+            "low": round(float(v.get("battery.charge.low", 15))), "onBattery": "OB" in status, "since": self.on_battery,
+            "replace": "RB" in status, "watts": round(float(v["ups.load"]) * float(v["ups.realpower.nominal"]) / 100),
+        }
 
     def watching(self):
         """From Jellystat's database, as this unit's own role (dashboard/watching*.sql); None: not set up."""
@@ -306,6 +332,11 @@ class Status:
             net = sock.ask(self.cfg["trafficSocket"], {"op": "rate"})
         except (OSError, RuntimeError, ValueError):
             net = None  # the map says so
+        try:
+            ups = self.ups(now)
+        except (OSError, ValueError, KeyError) as e:
+            ups = None
+            problems.append(f"The UPS doesn't answer ({e})")
         out, mine = [], set()
         running = {n for n, c in more["containers"].items() if c["state"] == "running"}
         for s in services:
@@ -340,7 +371,7 @@ class Status:
         # A unit may fail for a moment and be tried again (a VM's proxy, before the VM is up).
         failed = {u["unit"]: u for u in failed_units() if u["unit"] not in mine}
         self.failed = {u: self.failed.get(u, now) for u in failed}
-        return {"services": out, "net": net, "watching": self.watching(), "failed": [u for n, u in failed.items() if now - self.failed[n] >= 60],
+        return {"services": out, "net": net, "ups": ups, "watching": self.watching(), "failed": [u for n, u in failed.items() if now - self.failed[n] >= 60],
                 "problems": problems, "host": self.usage.host(self.cfg["disks"]), "at": now}
 
     def get(self):
@@ -440,7 +471,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             wanted = query.removeprefix("range=") if query.startswith("range=") else "live"
             try:
                 r = sock.ask(self.cfg["trafficSocket"], {"op": "traffic", "range": wanted}, timeout=20)
-                self.send(200, r | {"home": self.cfg["home"]})
+                self.send(200, r | {"home": self.cfg["home"], "torrents": self.cfg["torrents"]})
             except (OSError, RuntimeError, ValueError) as e:
                 self.send(503, {"error": f"The traffic collector doesn't answer ({e})"})
         elif (name := "index.html" if path == "/" else path[1:]) in self.files:
