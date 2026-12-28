@@ -105,6 +105,18 @@ class Numbers(unittest.TestCase):
             self.assertEqual(u.service(["/a"], 20)[0], None)
             self.assertEqual(u.service([], 20), (None, None))
 
+    def test_a_peak_is_no_high_load(self):
+        u = Usage(cpus=4)
+        for k in range(20):
+            low = u.minute(10, 1000 + 4 * k)
+        self.assertEqual(low, 10)
+        self.assertLess(u.minute(100, 1080), 20)
+        for k in range(1, 20):
+            high = u.minute(100, 1080 + 4 * k)
+        self.assertEqual(high, 100)
+        self.assertLessEqual(len(u.lately), 16)
+        self.assertEqual(u.minute(5, 9999), 5)  # after an hour without anybody looking
+
     def test_image_version(self):
         def box(image, v=""):
             return {"image": image, "version": v}
@@ -114,6 +126,9 @@ class Numbers(unittest.TestCase):
         self.assertEqual(image_version([box("host:5000/app")]), "")
         self.assertEqual(image_version([box("app:latest")]), "")
         self.assertEqual(image_version([]), "")
+        # A label can say nothing, too: then the tag may.
+        self.assertEqual(image_version([box("gluetun:v3", "latest")]), "v3")
+        self.assertEqual(image_version([box("collector:master", "master")]), "")
 
 
 class Probing(unittest.TestCase):
