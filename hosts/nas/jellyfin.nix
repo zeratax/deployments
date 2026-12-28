@@ -59,6 +59,7 @@ let
       # Idempotent. Folders: write, and inherited. Files: only what Jellyfin itself rewrites, and
       # reading where the mode forbids it. `--repair`: only where something is missing.
       [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+      cd / # find, as Jellyfin's user, has to get back to where it started
       libraries=(${lib.escapeShellArgs libraryPaths})
       sidecars=( -iname '*.nfo' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.srt' -o -iname '*.ass' -o -iname '*.lrc' )
       # Without the default entry for others, new folders would close to everyone outside group admin.
