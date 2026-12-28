@@ -44,11 +44,11 @@ with subtest("everything on loopback only"):
         lines = [l.split()[3] for l in nas.succeed("ss -tlnH").splitlines() if l.split()[3].endswith(f":{port}")]
         assert lines == [f"127.0.0.1:{port}"], (port, lines)
 
-with subtest("provisioned: the groups, and Authelia's login, which can read and not write"):
+with subtest("provisioned: the groups, and Authelia's login, which can read and set passwords"):
     names = {g["displayName"] for g in gql("{ groups { displayName } }")["groups"]}
     assert {"jellyfin", "photos", "paperless", "admin"} <= names, names
     user = [u for u in gql("{ users { id groups { displayName } } }")["users"] if u["id"] == "authelia"]
-    assert [g["displayName"] for g in user[0]["groups"]] == ["lldap_strict_readonly"], user
+    assert [g["displayName"] for g in user[0]["groups"]] == ["lldap_password_manager"], user
     code, out = ldap("authelia", BIND, "(uid=admin)")
     assert code == 0 and "uid: admin" in out, out
     assert ldap("authelia", "wrong", "(uid=admin)")[0] != 0
@@ -107,16 +107,60 @@ with subtest("one factor opens an app, and the signed-in person can start adding
     code, body = portal(*register)
     assert code == "200" and "abdinghoff.org" in body, (code, body)
 
+def mails():
+    return json.loads(nas.succeed("curl -fsS http://127.0.0.1:8025/api/v1/messages"))["messages"]
+
+
+with subtest("changing the password: the old one and a mailed code are needed, short ones are refused"):
+    conf = json.loads(portal("GET", "configuration")[1])["data"]
+    assert not conf["password_change_disabled"] and not conf["password_reset_disabled"], conf
+    change = "change-password"
+    # The session is still elevated by the code above.
+    assert portal("POST", change, {"old_password": "alices-password", "new_password": "short-one"})[0] != "200"
+    assert portal("POST", change, {"old_password": "not-hers", "new_password": "alices-second-password"})[0] != "200"
+    assert login("alice", "alices-password") == "200"
+    out = portal("POST", change, {"old_password": "alices-password", "new_password": "alices-second-password"})
+    assert out[0] == "200", out
+    assert login("alice", "alices-password") == "401" and login("alice", "alices-second-password") == "200"
+
+with subtest("a changed password needs a fresh code in a new session"):
+    session = nas.succeed("grep -i '^set-cookie: authelia_session=' /tmp/headers").split(": ", 1)[1].split(";")[0]
+    assert portal("POST", change, {"old_password": "alices-second-password", "new_password": "alices-other-password"})[0] == "403"
+
+with subtest("a forgotten password: a link by mail, once; nothing given away about who exists"):
+    session = "none=yet"  # someone who is not signed in
+    before = len(mails())
+    assert portal("POST", "reset-password/identity/start", {"username": "alice"})[0] == "200"
+    known = nas.succeed("cat /tmp/body")
+    assert portal("POST", "reset-password/identity/start", {"username": "nobody-here"})[0] == "200"
+    assert nas.succeed("cat /tmp/body") == known
+    nas.wait_until_succeeds(f"curl -fsS http://127.0.0.1:8025/api/v1/messages | jq -e '.total == {before + 1}'", timeout=30)
+    text = json.loads(nas.succeed("curl -fsS http://127.0.0.1:8025/api/v1/message/latest"))["Text"]
+    token = re.findall(r"https://auth\.abdinghoff\.org/reset-password/step2\?token=(\S+)", text)[0]
+    assert portal("POST", "reset-password/identity/finish", {"token": token})[0] == "200", nas.succeed("cat /tmp/body")
+    assert portal("POST", "reset-password", {"password": "alices-third-password"})[0] == "200", nas.succeed("cat /tmp/body")
+    assert login("alice", "alices-second-password") == "401" and login("alice", "alices-third-password") == "200"
+    assert json.loads(portal("POST", "reset-password/identity/finish", {"token": token})[1])["status"] == "KO"  # used up
+
+with subtest("Authelia cannot set the password of LLDAP's admin"):
+    out = nas.fail(f"ldappasswd -x -H ldap://127.0.0.1:3890 -D uid=authelia,ou=people,{BASE} -w {BIND} -s taken-over-password uid=admin,ou=people,{BASE} 2>&1")
+    print(out)
+    assert ldap("admin", ADMIN, "(uid=admin)")[0] == 0
+
 with subtest("no secret in the store paths of the units, none in the journal"):
     for s in (ADMIN, BIND, "key-seed-for-the-test", "authelia-storage-for-the-test", "smtp-password-for-the-test"):
         nas.fail(f"systemctl cat lldap lldap-provision authelia-main | grep -F -- {s}")
         nas.fail(f"journalctl -b -u lldap -u lldap-provision -u authelia-main --no-pager | grep -F -- {s}")
 
-with subtest("a second provisioning changes nothing; restarts keep people and passwords"):
+with subtest("a second provisioning changes nothing, after the read-only days it corrects; restarts keep people and passwords"):
+    gid = [g["id"] for g in gql("{ groups { id displayName } }")["groups"] if g["displayName"] == "lldap_strict_readonly"][0]
+    gql(f'mutation {{ addUserToGroup(userId: "authelia", groupId: {gid}) {{ ok }} }}')
     nas.succeed("systemctl restart lldap-provision")
     nas.succeed("systemctl restart lldap authelia-main")
     ready()
-    assert login("alice", "alices-password") == "200"
+    assert login("alice", "alices-third-password") == "200"
+    user = [u for u in gql("{ users { id groups { displayName } } }")["users"] if u["id"] == "authelia"]
+    assert [g["displayName"] for g in user[0]["groups"]] == ["lldap_password_manager"], user
     names = [g["displayName"] for g in gql("{ groups { displayName } }")["groups"]]
     assert len(names) == len(set(names)), names
 

@@ -7,11 +7,13 @@
 #   caddy.nix. That hop is plain HTTP like the other LAN pages; `ssh -L 17170:127.0.0.1:17170`
 #   avoids it.
 # - People are made by hand on that page, never here (this repo is public). `lldap-provision` makes
-#   what the config relies on: the groups below, and Authelia's own login, read-only.
+#   what the config relies on: the groups below, and Authelia's own login. That one may read
+#   everything and set passwords, except those of LLDAP's admins (group lldap_password_manager).
 # - The admin login is `admin`, its password `lldap-admin-password` in secrets/sso.yaml. The config
 #   wins: a password changed on the page is reset at the next start.
-# - Authelia: password or passkey, one factor. Passwords are set and reset on LLDAP's page only.
-#   Adding the first passkey asks for a one-time code, which Authelia mails to the person.
+# - Authelia: password or passkey, one factor. People change their password in its settings and reset a
+#   forgotten one by mail. That, and adding the first passkey, needs a code or link sent to their address
+#   in LLDAP: someone without a real address needs LLDAP's admin. `admin` itself can't be reset here.
 # - Apps that log in through Authelia (OIDC) each have a file of their own, sso-<app>.nix, which adds a
 #   client below and sets up the app. Authelia lets in only the LLDAP group the client names.
 # - Backups: both SQLite databases are dumped by backup/backup.sh. LLDAP's passwords also need
@@ -85,9 +87,15 @@ let
           '{"u": {"id": "authelia", "email": "authelia@localhost", "displayName": "Authelia (service)"}}' >/dev/null
         echo "user authelia created"
       fi
-      if ! jq -e 'any(.users[]; .id == "authelia" and any(.groups[]; .displayName == "lldap_strict_readonly"))' >/dev/null <<<"$users"; then
-        id=$(jq -er '.groups[] | select(.displayName == "lldap_strict_readonly") | .id' <<<"$groups")
-        gql 'mutation($g: Int!) { addUserToGroup(userId: "authelia", groupId: $g) { ok } }' "{\"g\": $id}" >/dev/null
+      in_group() { jq -e --arg g "$1" 'any(.users[]; .id == "authelia" and any(.groups[]; .displayName == $g))' >/dev/null <<<"$users"; }
+      group_id() { jq -e --arg g "$1" '{g: (.groups[] | select(.displayName == $g) | .id)}' <<<"$groups"; }
+      if ! in_group lldap_password_manager; then
+        gql 'mutation($g: Int!) { addUserToGroup(userId: "authelia", groupId: $g) { ok } }' "$(group_id lldap_password_manager)" >/dev/null
+        echo "authelia may set passwords"
+      fi
+      # What it was in while it could only read.
+      if in_group lldap_strict_readonly; then
+        gql 'mutation($g: Int!) { removeUserFromGroup(userId: "authelia", groupId: $g) { ok } }' "$(group_id lldap_strict_readonly)" >/dev/null
       fi
       # Only when Authelia's login does not work yet: the tool takes its token on the command line.
       if ! login authelia authelia >/dev/null 2>&1; then
@@ -203,14 +211,21 @@ in
         };
         server.address = "tcp://127.0.0.1:9091/";
         authentication_backend = {
-          password_reset.disable = true;
-          password_change.disable = true;
           ldap = {
             implementation = "lldap";
             address = "ldap://127.0.0.1:${toString ldapPort}";
             base_dn = baseDn;
             user = "uid=authelia,ou=people,${baseDn}";
           };
+        };
+        # For passwords set here from now on. The login page is public. Length counts, not special characters.
+        password_policy.standard = {
+          enabled = true;
+          min_length = 12;
+          require_uppercase = false;
+          require_lowercase = false;
+          require_number = false;
+          require_special = false;
         };
         access_control = {
           default_policy = "one_factor";
@@ -301,7 +316,7 @@ in
       };
 
       lldap-provision = {
-        description = "LLDAP groups and Authelia's read-only login";
+        description = "LLDAP groups and Authelia's login";
         wantedBy = [ "multi-user.target" ];
         requires = [ "lldap.service" ];
         after = [ "lldap.service" ];
