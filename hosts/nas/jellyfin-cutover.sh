@@ -155,9 +155,9 @@ verify() {
   got=$( (api "$db" "/Videos/$id/stream.ts?static=false&videoCodec=h264&audioCodec=aac&videoBitRate=2000000&maxWidth=640" 2>/dev/null || true) | head -c 200000 | wc -c)
   [ "$got" -ge 100000 ] || die "converting a video gave only $got bytes: see $STATE/config/log"
   echo "   reading and converting a video work"
-  # Seen from inside the service: every library is there.
+  # Seen from inside the service, as its user: every library is there.
   for p in "${LIBRARIES[@]}"; do
-    nsenter -t "$pid" -m test -d "/data/${p##*/}" || die "the service does not see /data/${p##*/}"
+    nsenter -t "$pid" -m --wd=/ setpriv --reuid=jellyfin --regid=jellyfin --groups=admin -- test -w "/data/${p##*/}" || die "the service does not see /data/${p##*/}"
   done
   echo "   all ${#LIBRARIES[@]} libraries are there"
 }

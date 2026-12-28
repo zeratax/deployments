@@ -24,6 +24,9 @@ pkgs.testers.runNixOSTest {
       ];
       virtualisation.docker.package = dockerStub;
 
+      # On the NAS the host's /data is Immich's and closed (its module's mediaLocation).
+      systemd.tmpfiles.rules = [ "d /data 0700 nobody nogroup -" ];
+
       users.groups.admin.gid = 10;
       users.groups.render = { };
       users.users.jonaa = {

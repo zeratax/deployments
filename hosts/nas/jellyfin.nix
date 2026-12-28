@@ -253,6 +253,8 @@ in
         TemporaryFileSystem = [
           "/volume1:ro"
           "/volume2:ro"
+          # The host's /data belongs to Immich, 0700 (immich.nix' mediaLocation): one of its own.
+          "/data:ro"
         ];
         BindPaths = [
           "${stateDir}/config:/config"
