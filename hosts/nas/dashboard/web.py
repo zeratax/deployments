@@ -5,6 +5,7 @@ Only Caddy can connect to its socket. Caddy lets in the LAN and the tailnet and 
 login; the checks here are the second lock: the group again, and that a change comes from this page.
 """
 
+import collections
 import http.server
 import json
 import mimetypes
@@ -172,6 +173,7 @@ class Usage:
         self.root, self.cpus = root, cpus
         self.before = {}
         self.host_before = None
+        self.lately = collections.deque()  # (when, seconds, CPU share) of the last minute
 
     def cgroup(self, path, now):
         base = self.root + path
@@ -192,6 +194,14 @@ class Usage:
             return None, None
         shares = [s for s, _ in got if s is not None]
         return (round(sum(shares), 2) if shares else None), sum(m for _, m in got)
+
+    def minute(self, cpu, now):
+        """The CPU's average over the last minute: a short peak is no high load."""
+        last = self.lately[-1][0] if self.lately else now - 4
+        self.lately.append((now, max(0.1, min(60, now - last)), cpu))
+        while self.lately[0][0] <= now - 60 and len(self.lately) > 1:
+            self.lately.popleft()
+        return round(sum(s * c for _, s, c in self.lately) / sum(s for _, s, _ in self.lately), 1)
 
     def host(self, disks):
         with open("/proc/stat") as f:
@@ -215,7 +225,8 @@ class Usage:
                 pass
         with open("/proc/uptime") as f:
             up = float(f.read().split()[0])
-        return {"cpu": cpu, "cpus": self.cpus, "ram": m["MemTotal"] - m["MemAvailable"], "ramTotal": m["MemTotal"],
+        minute = None if cpu is None else self.minute(cpu, time.monotonic())
+        return {"cpu": cpu, "cpuMinute": minute, "cpus": self.cpus, "ram": m["MemTotal"] - m["MemAvailable"], "ramTotal": m["MemTotal"],
                 "disks": space, "uptime": up}
 
 
@@ -232,6 +243,8 @@ class Status:
         self.data = None
         self.probed = 0.0
         self.failed = {}  # unit -> since when
+        self.bad = {}  # service -> since when
+        self.no_watching = ""  # why not, when last tried
 
     def loop(self):
         while True:
@@ -260,6 +273,23 @@ class Status:
         for t in threads:
             t.join(10)
 
+    def watching(self):
+        """From Jellystat's database, as this unit's own role (dashboard/watching*.sql); None: not set up."""
+        if not self.cfg["watchingSql"]:
+            return None
+        try:
+            r = subprocess.run(["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-d", "jellystat", "-f", self.cfg["watchingSql"]],
+                               capture_output=True, text=True, timeout=8)
+            if r.returncode == 0:
+                return json.loads(r.stdout)
+            why = r.stderr.strip()
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            why = type(e).__name__
+        if why != self.no_watching:
+            print(f"watching: {why}", flush=True)
+        self.no_watching = why
+        return {"error": "Jellystat's database doesn't answer"}
+
     def collect(self, now):
         services, problems = self.cfg["services"], []
         try:
@@ -272,6 +302,10 @@ class Status:
         units = show(sorted({u for s in services for u in s["units"] + s["successor"]})) | more["userUnits"]
         problems += [f"{d['name']}: nothing is mounted at {d['path']}" for d in self.cfg["disks"] if not os.path.ismount(d["path"])]
         containers = more["containers"] or None
+        try:
+            net = sock.ask(self.cfg["trafficSocket"], {"op": "rate"})
+        except (OSError, RuntimeError, ValueError):
+            net = None  # the map says so
         out, mine = [], set()
         running = {n for n, c in more["containers"].items() if c["state"] == "running"}
         for s in services:
@@ -287,6 +321,10 @@ class Status:
                     sock.ask(self.cfg["controlSocket"], {"op": "running", "id": s["id"], "at": more["settled"][s["id"]]["at"]})
                 except (OSError, RuntimeError, ValueError) as e:
                     print(f"running {s['id']}: {e}", flush=True)
+            if state == "bad":
+                self.bad.setdefault(s["id"], now)
+            else:
+                self.bad.pop(s["id"], None)
             paths = [units.get(u, {}).get("ControlGroup") for u in s["units"] + s["userUnits"]]
             # A unit docker-<name> only starts a container: that is where its processes are.
             wrapped = [(containers or {}).get(u[7:-8]) for u in s["units"] if u.startswith("docker-")]
@@ -295,14 +333,14 @@ class Status:
             out.append({
                 "id": s["id"], "name": s["name"], "group": s["group"], "core": s["core"], "url": s["url"],
                 "note": s["note"], "kind": "container" if s["containers"] else "vm" if s["asleep"] else "unit",
-                "state": state, "text": text, "since": (more["stopped"].get(s["id"]) or {}).get("at") if state == "stopped" else None,
+                "state": state, "text": text, "since": (more["stopped"].get(s["id"]) or {}).get("at") if state == "stopped" else self.bad.get(s["id"]),
                 "version": s["version"] or (p.version if p else "") or image_version(boxes),
                 "parts": len(paths), "cpu": cpu, "ram": ram,
             })
         # A unit may fail for a moment and be tried again (a VM's proxy, before the VM is up).
         failed = {u["unit"]: u for u in failed_units() if u["unit"] not in mine}
         self.failed = {u: self.failed.get(u, now) for u in failed}
-        return {"services": out, "failed": [u for n, u in failed.items() if now - self.failed[n] >= 60],
+        return {"services": out, "net": net, "watching": self.watching(), "failed": [u for n, u in failed.items() if now - self.failed[n] >= 60],
                 "problems": problems, "host": self.usage.host(self.cfg["disks"]), "at": now}
 
     def get(self):
@@ -325,16 +363,19 @@ class Status:
 
 def image_version(boxes):
     """The main container's (the last one, after its databases): its label, else its tag if that says something."""
+    def says(v):  # "latest" names no version
+        return "" if v in ("latest", "master", "main", "develop", "nightly", "local", "release") else v
+
     if not boxes:
         return ""
     tag = boxes[-1]["image"].split("@")[0].rpartition(":")[2] if ":" in boxes[-1]["image"].split("/")[-1] else ""
-    return boxes[-1]["version"] or ("" if tag in ("latest", "local", "release") or tag.startswith("sha256") else tag)
+    return says(boxes[-1]["version"]) or ("" if tag.startswith("sha256") else says(tag))
 
 
 # ── HTTP ────────────────────────────────────────────────────────────────────────────────────────────
 
 HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
                                "connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -460,6 +501,7 @@ def main():
     with open(sys.argv[1]) as f:
         cfg = json.load(f)
     files = {}
+    mimetypes.add_type("font/woff2", ".woff2")
     for name in os.listdir(cfg["static"]):
         with open(os.path.join(cfg["static"], name), "rb") as f:
             kind = mimetypes.guess_type(name)[0] or "application/octet-stream"

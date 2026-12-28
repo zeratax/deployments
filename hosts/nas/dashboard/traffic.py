@@ -13,6 +13,7 @@ Places come from the DB-IP Lite files on disk; no address is looked up anywhere 
 memory, for as long as a connection is shown live. The database keeps place, network and sums only.
 
   {"op": "traffic", "range": "live" | "24h" | "7d" | "30d"}
+  {"op": "rate"}       bytes per second, received and sent, in steps over the last five minutes
 """
 
 import collections
@@ -32,6 +33,8 @@ import time
 import sock
 
 LIVE = 300  # seconds a connection stays in the live view after its last byte
+STEP = 5  # seconds per point of the rate
+LATE = 20  # the VPN container is read every 20 s: the rate ends that long ago, or it would seem to drop
 RANGES = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400}
 BUCKET = 300
 COARSE = 3600  # older than two days, sums are kept per hour
@@ -219,6 +222,7 @@ class Table:
     def __init__(self, net, names, place):
         self.net, self.names, self.place = net, names, place
         self.conns = {}
+        self.pace = {}  # step -> [received, sent]
         self.sites = collections.OrderedDict()  # (visitor, port) -> site
         self.lately = collections.OrderedDict()  # visitor -> site, for requests that still run
         self.lock = threading.RLock()
@@ -266,6 +270,7 @@ class Table:
                 c.place = self.place(peer)
                 if old:
                     c.orig, c.reply, c.counted = o["bytes"], r["bytes"], True
+            before = c.checked
             c.ended, c.checked = False, now
             up, down = o["bytes"], r["bytes"]
             step = max(0, up - c.orig), max(0, down - c.reply)
@@ -275,6 +280,12 @@ class Table:
                 c.last = now
                 c.rx, c.tx = c.rx + rx, c.tx + tx
                 c.steps.append((now, rx, tx))
+                # It came at some time since we last looked, not all of it now.
+                first, last = int(max(before, now - LIVE) // STEP), int(now // STEP)
+                for i in range(first, last + 1):
+                    p = self.pace.setdefault(i, [0, 0])
+                    p[0] += rx / (last - first + 1)
+                    p[1] += tx / (last - first + 1)
             # A scanner's half-open SYN is no connection: it needs an answer, and an answer to that.
             if flow["proto"] == "udp":
                 c.real = c.real or (flow["answered"] and flow["event"] != "NEW")
@@ -321,8 +332,17 @@ class Table:
                 if key[0] == inside and c.checked < started:
                     c.ended = True
 
+    def rate(self, now):
+        end = int((now - LATE) // STEP)
+        with self.lock:
+            steps = [self.pace.get(i, (0, 0)) for i in range(end - (LIVE - LATE) // STEP, end)]
+        rx, tx = [round(s[0] / STEP) for s in steps], [round(s[1] / STEP) for s in steps]
+        return {"rx": sum(rx[-4:]) // 4, "tx": sum(tx[-4:]) // 4, "step": STEP, "received": rx, "sent": tx}
+
     def tidy(self, now):
         with self.lock:
+            for i in [i for i in self.pace if i < (now - LIVE) // STEP - 1]:
+                del self.pace[i]
             for key, c in list(self.conns.items()):
                 while c.steps and c.steps[0][0] < now - LIVE:
                     c.steps.popleft()
@@ -556,7 +576,7 @@ class Watch:
                 self.name_all()
             except (OSError, subprocess.SubprocessError) as e:
                 print(f"ss: {e}", flush=True)
-            time.sleep(0.2)
+            time.sleep(0.05)  # what is shorter stays without a name; only the NAS's own programs wake this
 
     def name_all(self):
         t = self.table
@@ -634,6 +654,8 @@ def main():
 
     def answer(q, _uid):
         now = time.time()
+        if q.get("op") == "rate":
+            return table.rate(now)
         if q.get("op") != "traffic":
             raise ValueError("no such op")
         base = {"range": q.get("range"), "vpn": watch.vpn, "ok": now - watch.ok < 60}

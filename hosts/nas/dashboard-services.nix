@@ -41,6 +41,7 @@ in
 {
   nas.dashboard = {
     vpnContainer = "gluetun";
+    watching = true;
     disks = [
       {
         name = "Hard disks";
@@ -141,7 +142,7 @@ in
           url = "http://192.168.178.161:7788";
         }
       ]
-      ++ under "Photos, documents, archive" [
+      ++ under "Photos and documents" [
         {
           name = "Immich";
           units = [
@@ -239,35 +240,40 @@ in
           containers = [ "trmnl-collector" ];
         }
       ]
-      ++ under "Agents" (
-        [
-          {
-            name = "Pi Roam";
-            units = [ "pi-roam" ];
-            probe = local 8801;
-            version = pkgs.pi-roam.version;
-            url = "https://roam.abdinghoff.org";
-            core = "Restart Pi Roam? Agents that are working are interrupted for a moment.";
-          }
-          {
-            name = "Vault sync";
-            userUnits = [ "atlas-sync" ];
-            # Its watchdog would start it again anyway.
-            core = "Restart the vault sync? Notes sync again a few seconds later.";
-          }
-          {
-            name = "Embeddings (Ollama)";
-            containers = [ "ollama-embed" ];
-            probe = local 11435;
-          }
-        ]
-        ++ lib.mapAttrsToList (folder: vm: {
+      ++ under "Agents" ([
+        {
+          name = "Pi Roam";
+          units = [ "pi-roam" ];
+          probe = local 8801;
+          version = pkgs.pi-roam.version;
+          url = "https://roam.abdinghoff.org";
+          core = "Restart Pi Roam? Agents that are working are interrupted for a moment.";
+        }
+        {
+          name = "Vault sync";
+          userUnits = [ "atlas-sync" ];
+          # Its watchdog would start it again anyway.
+          core = "Restart the vault sync? Notes sync again a few seconds later.";
+        }
+        {
+          name = "Embeddings (Ollama)";
+          containers = [ "ollama-embed" ];
+          probe = local 11435;
+          # Its image only names the version of Ubuntu.
+          versionFrom = [
+            "${local 11435}/api/version"
+            "version"
+          ];
+        }
+      ])
+      ++ under "Virtual machines" (
+        lib.mapAttrsToList (folder: vm: {
           name = "VM: ${folder}";
           units = [ "microvm@${vm.name}" ];
           asleep = true;
         }) vms
       )
-      ++ under "Foundation (restart only)" [
+      ++ under "Foundation" [
         {
           name = "Caddy";
           units = [ "caddy" ];
@@ -327,6 +333,7 @@ in
         {
           name = "NAS watchdog";
           containers = [ "nas-watchdog" ];
+          version = "own"; # its image is only Python
           note = "Sends a push when the NAS has a problem, also when Jellyfin, Sonarr, Radarr, the VPN or a download client is stopped here.";
           core = "Restart the watchdog?";
         }

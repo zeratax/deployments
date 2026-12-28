@@ -28,6 +28,10 @@ pkgs.testers.runNixOSTest {
         services.jellystat.secretFiles.JWT_SECRET = lib.mkForce (pkgs.writeText "jwt" "test-jwt-secret");
         virtualisation.memorySize = 2048;
         environment.systemPackages = [ pkgs.curl pkgs.jq ];
+        # The dashboard reads who is watching from this database (../dashboard/watching.sql).
+        users.users.nas-dashboard.isNormalUser = true;
+        environment.etc."watching.sql".source = ../dashboard/watching.sql;
+        environment.etc."watching-grant.sql".source = ../dashboard/watching-grant.sql;
       };
 
     stock =

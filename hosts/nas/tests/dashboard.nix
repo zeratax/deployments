@@ -131,11 +131,39 @@ pkgs.testers.runNixOSTest {
         guest.serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity"; # asleep: not started
         fetch.serviceConfig = {
           Type = "oneshot";
-          ExecStart = "${pkgs.curl}/bin/curl -sS -o /dev/null http://140.82.121.4:8000/big";
+          ExecStart = "${pkgs.curl}/bin/curl -sS --limit-rate 2M -o /dev/null http://140.82.121.4:8000/big";
         };
       };
 
+      # Jellystat's tables, as its migrations make them (tests/jellystat.py runs the same SQL on the real ones).
+      services.postgresql.enable = true;
+      systemd.services.jellystat = {
+        wantedBy = [ "multi-user.target" ];
+        requires = [ "postgresql.target" ];
+        after = [ "postgresql.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          User = "postgres";
+        };
+        path = [ config.services.postgresql.package ];
+        script = ''
+          createdb jellystat
+          psql -v ON_ERROR_STOP=1 -d jellystat <<'EOF'
+          create table jf_activity_watchdog ("Id" text, "UserName" text, "NowPlayingItemName" text, "SeriesName" text,
+            "EpisodeId" text, "DeviceName" text, "IsPaused" boolean, "PlayMethod" text, "PlaybackDuration" bigint,
+            "ActivityDateInserted" timestamptz, "RemoteEndPoint" text);
+          create table jf_playback_activity (like jf_activity_watchdog);
+          create table jf_library_episodes ("EpisodeId" text, "ParentIndexNumber" integer, "IndexNumber" integer);
+          create table app_config ("JF_API_KEY" text);
+          insert into jf_library_episodes values ('e5', 2, 5);
+          insert into jf_playback_activity values ('1', 'Anna', 'Pilot', 'Lights', 'e1', 'TV', false, 'DirectPlay', 1800, '2026-12-20 20:00+01', '192.0.2.1');
+          EOF
+        '';
+      };
+
       nas.dashboard = {
+        watching = true;
         vpnContainer = "tunnel";
         disks = [
           {

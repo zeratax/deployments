@@ -150,6 +150,24 @@ class Counting(unittest.TestCase):
         row = next(r for r in t.live(1005)[0] if r["d"] == "in")
         self.assertEqual((row["rx"], row["tx"]), (30, 900))
 
+    def test_rate(self):
+        t, now = table(), 100_000
+        t.see(self.flow(0, 0), now)
+        for k in range(1, 61):  # 1000 bytes a second, looked at every five seconds
+            t.see(self.flow(k * 500, k * 5000), now + k * 5)
+        r = t.rate(now + 300)
+        self.assertEqual((len(r["received"]), len(r["sent"])), (56, 56))
+        self.assertAlmostEqual(r["rx"], 1000, delta=60)
+        self.assertAlmostEqual(r["tx"], 100, delta=6)
+        # What was looked at late came over that time, not in its last second.
+        t = table()
+        t.see(self.flow(0, 0), now)
+        t.see(self.flow(0, 100_000), now + 100)
+        self.assertLess(max(t.rate(now + 130)["received"]), 1100)
+        t.tidy(now + 1000)
+        self.assertEqual((t.pace, t.rate(now + 1000)["rx"]), ({}, 0))
+        json.dumps(t.rate(now))
+
     def test_old_connections_start_at_zero(self):
         t = table()
         t.see(self.flow(10**9, 10**9), 1000, old=True)

@@ -26,11 +26,23 @@ let
   inherit (lib) mkOption types;
   python = pkgs.python3.withPackages (p: [ p.maxminddb ]);
 
-  code = pkgs.runCommand "nas-dashboard" { } ''
+  plex = pkgs.ibm-plex.override { families = [ "mono" ]; };
+  subset = pkgs.python3.withPackages (p: [
+    p.fonttools
+    p.brotli
+  ]);
+
+  code = pkgs.runCommand "nas-dashboard" { nativeBuildInputs = [ subset ]; } ''
     mkdir -p $out
-    cp ${./dashboard}/*.py $out/
+    cp ${./dashboard}/*.py ${./dashboard}/*.sql $out/
     rm $out/test_*.py
     cp -r ${./dashboard/static} $out/static
+    chmod u+w $out/static
+    # IBM Plex Mono, only the letters Western names need: the page loads nothing from other servers.
+    for weight in Regular SemiBold; do
+      pyftsubset ${plex}/share/fonts/truetype/IBMPlexMono-$weight.ttf --flavor=woff2 --layout-features='*' \
+        --unicodes=U+0020-017F,U+2010-2026,U+2190-2193,U+00B7 --output-file=$out/static/plex-$weight.woff2
+    done
   '';
 
   # Names with `.service`, as systemd shows them.
@@ -67,6 +79,7 @@ let
       trafficSocket = "/run/nas-dashboard/traffic.sock";
       flowsSocket = "/run/nas-dashboard/flows.sock";
       static = "${code}/static";
+      watchingSql = if cfg.watching then "${code}/watching.sql" else "";
       cityDb = pkgs.dbip-city-lite.mmdb;
       asnDb = pkgs.dbip-asn-lite.mmdb;
     }
@@ -242,6 +255,11 @@ in
       default = [ ];
       description = "{ name, path }: file systems whose free space the page shows.";
     };
+    watching = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Show who watches something in Jellyfin, from Jellystat's database (jellystat.nix).";
+    };
     keepDays = mkOption {
       type = types.ints.positive;
       default = 31;
@@ -317,12 +335,36 @@ in
       };
     };
 
+    # The page with made-up data: dashboard/demo.py.
+    system.build.nas-dashboard-demo = pkgs.writeShellScript "nas-dashboard-demo" ''
+      export CHROMIUM=${lib.getExe pkgs.chromium}
+      exec ${pkgs.python3.withPackages (p: [ p.playwright ])}/bin/python3 ${code}/demo.py ${settings} "$@"
+    '';
+
     systemd.services = {
+      # The page's role in Jellystat's database, for the few columns it shows.
+      nas-dashboard-watching = lib.mkIf cfg.watching {
+        description = "NAS dashboard: may read who watches something";
+        wantedBy = [ "multi-user.target" ];
+        requires = [ "postgresql.target" ];
+        after = [
+          "postgresql.target"
+          "jellystat.service"
+        ];
+        onFailure = [ config.nas.notify.onFailure ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          User = "postgres";
+          ExecStart = "${lib.getExe' config.services.postgresql.package "psql"} -Xq -v ON_ERROR_STOP=1 -d jellystat -f ${./dashboard/watching-grant.sql}";
+        };
+      };
+
       nas-dashboard = limit // {
         description = "NAS dashboard: the page";
         requires = [ "nas-dashboard.socket" ];
         wantedBy = [ "multi-user.target" ];
-        path = [ config.systemd.package ];
+        path = [ config.systemd.package ] ++ lib.optional cfg.watching config.services.postgresql.package;
         serviceConfig = hardening // {
           ExecStart = run "web.py";
           User = "nas-dashboard";

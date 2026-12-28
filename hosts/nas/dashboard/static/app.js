@@ -13,20 +13,28 @@ const svg = (tag, attrs) => {
   for (const k in attrs) e.setAttribute(k, attrs[k]);
   return e;
 };
+const button = (text, onclick) => {
+  const b = el("button", "", text);
+  b.onclick = onclick;
+  return b;
+};
 
-let state, traffic, trafficError;
-let dir = "both", svc = "", range = "live", zoom = "World", sort = "group";
+let state, traffic, trafficError, connection; // connection: what is wrong between here and the server
+let dir = "both", svc = "", range = "live", zoom = "World", sort = "group", find = "";
 let open = null, ask = null, openDest = null, allDest = false;
 const pending = new Map(); // service id -> what we just asked for, until the server says so itself
 const failure = new Map(); // service id -> why an action failed
+const DEST = 8, MOST = 200; // destinations shown at first, and at most
+// From here on a number turns yellow, in percent: of the whole NAS, and what one service may have of it.
+const HIGH = { cpu: 80, ram: 85, disk: 90, serviceCpu: 50, serviceRam: 25 };
 
 // ── Words and numbers ──
-const bytes = (n) => {
-  if (n == null) return "";
+const size = (n) => {
   let i = 0;
   while (n >= 1000 && i < 4) { n /= 1000; i++; }
-  return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${["B", "kB", "MB", "GB", "TB"][i]}`;
+  return [`${n < 10 && i ? n.toFixed(1) : Math.round(n)}`, ["B", "kB", "MB", "GB", "TB"][i]];
 };
+const bytes = (n) => (n == null ? "" : size(n).join(" "));
 const percent = (n) => (n == null ? "" : `${n < 10 ? n.toFixed(1) : Math.round(n)} %`);
 const country = new Intl.DisplayNames(["en"], { type: "region" });
 const place = (r) => {
@@ -37,7 +45,19 @@ const place = (r) => {
 const when = (t) => new Date(t * 1000).toLocaleString(undefined, {
   ...(Date.now() / 1000 - t < 6 * 86400 ? { weekday: "short" } : { day: "numeric", month: "short" }), hour: "2-digit", minute: "2-digit",
 });
-const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const count = (n, one, many) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
+const uptime = (s) => (s < 7200 ? count(Math.round(s / 60), "minute", "minutes") : s < 172800 ? `${Math.round(s / 3600)} hours` : `${Math.floor(s / 86400)} days`);
+const PLAIN = { live: "last 5 minutes", "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days" };
+
+// Replaces what is in a box, unless someone is copying text from it; the focus stays where it was.
+function fill(box, rows) {
+  const picked = getSelection();
+  if (!picked.isCollapsed && box.contains(picked.anchorNode)) return;
+  const at = document.activeElement, item = box.contains(at) ? at.closest("[data-id]") : null;
+  const id = item?.dataset.id, n = item ? [...item.querySelectorAll("button, a")].indexOf(at) : -1;
+  box.replaceChildren(...rows);
+  if (n >= 0) box.querySelector(`[data-id="${CSS.escape(id)}"]`)?.querySelectorAll("button, a")[n]?.focus({ preventScroll: true });
+}
 
 // ── The server ──
 async function call(path, body) {
@@ -51,26 +71,16 @@ async function call(path, body) {
   return data;
 }
 
-function alertText(text, button, onclick) {
-  $("alert").hidden = !text;
-  $("alert").replaceChildren(text || "");
-  if (button) {
-    const b = el("button", "", button);
-    b.onclick = onclick;
-    $("alert").append(b);
-  }
-}
-
 let misses = 0;
 async function loadState() {
   try {
     state = await call("/api/state");
     misses = 0;
-    alertText(state.problems.join(". "));
+    connection = null;
   } catch (e) {
     misses++;
-    if (e.signedOut) alertText("You are signed out.", "Sign in", () => location.reload());
-    else if (misses > 1) alertText(`The dashboard doesn't answer (${e.message}). Trying again.`);
+    if (e.signedOut) connection = { signedOut: true };
+    else if (misses > 1) connection = { text: `The dashboard doesn't answer (${e.message}). Trying again.` };
   }
   drawState();
 }
@@ -88,19 +98,19 @@ async function loadTraffic() {
     trafficError = e.signedOut ? null : e.message;
   }
   drawTraffic();
-  if (state) drawState();
 }
 
 // ── Traffic ──
 const LAND = fetch("land.txt").then((r) => r.text());
-const VIEW = { World: [110, 12, 820, 308], Europe: [430, 45, 170, 75] }; // x, y, width, height that must be seen
+const VIEW = { World: [105, 12, 885, 308], Europe: [430, 45, 170, 75] }; // x, y, width, height that must be seen
 const at = (r) => [(r.lon + 180) / 0.36, (84 - r.lat) / 0.36];
 
-const wanted = () => (traffic?.rows ?? []).filter((r) => (dir === "both" || r.d === dir) && (!svc || r.s === svc));
+const ofDirection = () => (traffic?.rows ?? []).filter((r) => dir === "both" || r.d === dir);
 
 function groups() {
   const all = new Map();
-  for (const r of wanted()) {
+  for (const r of ofDirection()) {
+    if (svc && r.s !== svc) continue;
     const k = [r.d, r.cc, r.city, r.org].join("|");
     let g = all.get(k);
     if (!g) all.set(k, (g = { ...r, key: k, n: 0, rx: 0, tx: 0, rate: 0, s: new Map(), peers: [], more: 0 }));
@@ -121,7 +131,8 @@ function highlight(keys) {
 
 function drawMap(list) {
   const s = $("svg"), v = VIEW[zoom], box = $("map");
-  const k = Math.max(v[2] / box.clientWidth, v[3] / box.clientHeight) || 1; // map units per pixel
+  if (!box.clientWidth || !box.clientHeight) return; // no style yet: drawn once it has a size
+  const k = Math.max(v[2] / box.clientWidth, v[3] / box.clientHeight); // map units per pixel
   const w = box.clientWidth * k, h2 = box.clientHeight * k;
   s.setAttribute("viewBox", [v[0] + (v[2] - w) / 2, v[1] + (v[3] - h2) / 2, w, h2].join(" "));
   const home = at(traffic?.home ?? { lat: 51, lon: 10 });
@@ -142,15 +153,16 @@ function drawMap(list) {
       drawn.delete(key);
     }
   }
+  const thin = places.size > 40 ? 0.55 : 1;
   for (const [key, p] of places) {
     const a = at(p), len = Math.hypot(home[0] - a[0], home[1] - a[1]);
     const lift = Math.min(len * (p.d === "in" ? 0.2 : 0.32), 60);
     const mid = `${(a[0] + home[0]) / 2} ${(a[1] + home[1]) / 2 - lift}`;
     const path = p.d === "in" ? `M${a}Q${mid} ${home}` : `M${home}Q${mid} ${a}`;
-    const heavy = Math.min(5.5, 1 + Math.log10(1 + p.b / 20000) * 1.1);
+    const heavy = Math.min(5, 1 + Math.log10(1 + p.b / 20000)) * thin;
     let e = drawn.get(key);
     if (!e) {
-      e = { arc: svg("path", { class: `arc ${p.d}` }), flow: svg("path", { class: "flow" }), spot: svg("circle", { class: `spot ${p.d}` }) };
+      e = { arc: svg("path", { class: `arc ${p.d}` }), flow: svg("path", { class: `flow ${p.d}` }), spot: svg("circle", { class: `spot ${p.d}` }) };
       drawn.set(key, e);
       $("arcs").append(e.arc, e.flow);
       $("spots").append(e.spot);
@@ -200,12 +212,13 @@ function leave() {
 }
 
 function destination(g) {
-  const row = el("div", `d ${g.d}`), b = el("button"), what = el("span", "", g.org || "Unknown network"), n = el("span", "n", bytes(g.rx + g.tx));
+  const row = el("div", `d ${g.d}`), b = el("button"), what = el("span"), n = el("span", "n", bytes(g.rx + g.tx));
   const names = [...g.s].sort((x, y) => y[1] - x[1]).map(([s]) => s);
-  what.append(el("small", "", `${place(g)} · ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`));
-  n.append(el("small", "", g.rate > 1000 ? `${bytes(g.rate)}/s` : count(g.n, "connection", "connections")));
+  what.append(el("span", "nm", g.org || "Unknown network"),
+    el("small", "", `${place(g)} · ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`));
+  n.append(el("small", "", g.rate > 1000 ? `${bytes(g.rate)}/s` : count(g.n, "conn.", "conn.")));
   b.append(el("em", "", g.d), what, n);
-  row.dataset.key = g.key;
+  row.dataset.id = g.key;
   b.setAttribute("aria-expanded", openDest === g.key);
   b.onclick = () => { openDest = openDest === g.key ? null : g.key; drawTraffic(); };
   b.onpointerenter = () => highlight([`${g.d}|${g.lat}|${g.lon}`]);
@@ -225,6 +238,39 @@ function destination(g) {
   return row;
 }
 
+// The busiest services, as bars and as the quickest filter.
+function shares() {
+  const all = new Map();
+  for (const r of ofDirection()) {
+    let s = all.get(r.s);
+    if (!s) all.set(r.s, (s = { name: r.s, in: 0, out: 0 }));
+    s[r.d] += r.rx + r.tx;
+  }
+  const list = [...all.values()].sort((a, b) => b.in + b.out - a.in - a.out), top = list.slice(0, 6), most = top[0] ? top[0].in + top[0].out : 1;
+  if (svc && all.has(svc) && !top.some((s) => s.name === svc)) top[5] = all.get(svc);
+  return top.map((s) => {
+    const b = button("", () => choose(svc === s.name ? "" : s.name)), rail = el("span", "rail"), sum = s.in + s.out;
+    for (const d of ["in", "out"]) {
+      const i = el("i", d);
+      i.style.width = `${(100 * s[d]) / (most || 1)}%`;
+      rail.append(i);
+    }
+    b.append(el("span", "nm", s.name), el("span", "n", bytes(sum)), rail);
+    b.setAttribute("aria-pressed", svc === s.name);
+    const wrap = el("div");
+    wrap.dataset.id = s.name;
+    b.style.width = "100%";
+    wrap.append(b);
+    return wrap;
+  });
+}
+
+function choose(name) {
+  svc = name;
+  drawTraffic();
+  if (state) drawServices();
+}
+
 function press(box, value) {
   for (const b of $(box).children) b.setAttribute("aria-pressed", b.dataset.v === value);
 }
@@ -239,37 +285,36 @@ function drawTraffic() {
   $("svc").value = svc;
   const list = groups();
   drawMap(list);
-  const shown = allDest ? list : list.slice(0, 12), rows = shown.map(destination);
+  fill($("shares"), shares());
+  $("count").textContent = `${PLAIN[range]}${traffic ? `, ${count(list.reduce((n, g) => n + g.n, 0), "connection", "connections")}` : ""}`;
+
+  const shown = list.slice(0, allDest ? MOST : DEST), rows = shown.map(destination);
   if (trafficError) rows.unshift(el("p", "note", trafficError));
-  else if (!list.length) rows.push(el("p", "note", traffic ? "Nothing to show for this choice." : "Loading…"));
-  if (list.length > 12) {
-    const b = el("button", "", allDest ? "Show fewer" : `Show all ${list.length}`);
-    b.className = "all";
-    b.onclick = () => { allDest = !allDest; drawTraffic(); };
-    rows.push(b);
+  else if (!list.length) rows.push(el("p", "note", traffic ? "Nothing to show for this choice." : "Loading"));
+  if (allDest && list.length > MOST) rows.push(el("p", "note", `The ${MOST} biggest of ${list.length.toLocaleString("en")}. Pick a service to see others.`));
+  if (list.length > DEST) {
+    const more = el("div");
+    more.dataset.id = "|more";
+    more.append(button(allDest ? "Show fewer" : `Show all ${list.length.toLocaleString("en")}`, () => { allDest = !allDest; drawTraffic(); }));
+    more.style.marginTop = "12px";
+    rows.push(more);
   }
-  // Someone may be copying an address, or be here with the keyboard.
-  const picked = getSelection(), box = $("dest");
-  if (picked.isCollapsed || !box.contains(picked.anchorNode)) {
-    const focus = document.activeElement?.closest?.(".d")?.dataset.key;
-    box.replaceChildren(...rows);
-    if (focus) [...box.children].find((r) => r.dataset.key === focus)?.firstChild.focus({ preventScroll: true });
-  }
+  fill($("dest"), rows);
   const notes = [];
-  if (range === "live") notes.push("Live shows the last 5 minutes.");
-  else if (traffic?.first && traffic.first > Date.now() / 1000 - { "24h": 86400, "7d": 604800, "30d": 2592000 }[range]) notes.push(`Recorded since ${when(traffic.first)}.`);
+  if (range !== "live" && traffic?.first && traffic.first > Date.now() / 1000 - { "24h": 86400, "7d": 604800, "30d": 2592000 }[range]) notes.push(`Recorded since ${when(traffic.first)}.`);
   if (traffic?.tries.in && dir !== "out") notes.push(`${count(traffic.tries.in, "attempt", "attempts")} from outside got no answer or gave up, mostly scanners. Not on the map.`);
   if (traffic) notes.push(traffic.vpn ? "Downloads run through the VPN: the map shows their real destinations." : "The VPN can't be looked into right now: its downloads are missing.");
   $("tries").textContent = notes.join(" ");
 }
 
-// ── Services ──
-const RANK = { bad: 0, unknown: 1 };
+// ── What needs someone ──
+const kind = (s) => (pending.has(s.id) ? "busy" : s.state);
+const DOING = { start: "Starting", stop: "Stopping", restart: "Restarting" };
 
 function act(s, action) {
   ask = null;
   failure.delete(s.id);
-  pending.set(s.id, { action, until: Date.now() + 200000 });
+  pending.set(s.id, { action });
   drawState();
   call("/api/act", { id: s.id, action })
     .catch((e) => {
@@ -283,133 +328,221 @@ function act(s, action) {
     });
 }
 
-function usage(s) {
-  const parts = [];
-  if (s.version) parts.push(`Version ${s.version}`);
-  if (s.cpu != null) parts.push(`${percent(s.cpu)} CPU`);
-  if (s.ram != null) parts.push(`${bytes(s.ram)} RAM${s.parts > 1 ? ` in ${s.parts} parts` : ""}`);
-  return parts.join(", ");
+// The question before an action, or the actions themselves.
+function actions(s, more = []) {
+  const acts = el("div", "acts"), now = kind(s), asked = ask?.id === s.id && now !== "busy";
+  let text = null;
+  if (asked) {
+    const stop = ask.action === "stop";
+    text = stop ? `Stop ${s.name}? ${s.kind === "container" ? "It stays off until you start it here, also after a reboot." : "It stays off until you start it here. A reboot or a deploy can start it, too."}` : s.core;
+    acts.append(button(stop ? "Yes, stop" : "Yes, restart", () => act(s, ask.action)), button("Cancel", () => { ask = null; drawState(); }));
+  } else if (now !== "busy") {
+    const off = now === "stopped" || now === "asleep", question = (action) => () => { ask = { id: s.id, action }; drawState(); };
+    if (off) acts.append(button("Start", () => act(s, "start")));
+    else acts.append(button("Restart", s.core ? question("restart") : () => act(s, "restart")));
+    if (!off && now !== "bad" && !s.core && s.kind !== "vm") acts.append(button("Stop", question("stop")));
+    acts.append(...more);
+  }
+  return [text, acts];
 }
 
+function alerts() {
+  const out = [];
+  const warn = (text, ...rest) => {
+    const w = el("div", "warn");
+    w.append(el("div", "", text), ...rest);
+    out.push(w);
+  };
+  if (connection) warn(connection.signedOut ? "You are signed out." : connection.text, ...(connection.signedOut ? [button("Sign in", () => location.reload())] : []));
+  if (!state) return out;
+  for (const s of state.services) {
+    // One we are just restarting keeps its block, so that it doesn't jump away under the pointer.
+    if (s.state !== "bad") continue;
+    const box = el("div", "down"), what = el("div"), [question, acts] = actions(s);
+    box.dataset.id = s.id;
+    const busy = pending.get(s.id);
+    what.append(el("b", "", s.name), el("p", "", busy ? DOING[busy.action] : question ?? `${s.text}${s.since ? `. Since ${when(s.since)}` : ""}.`));
+    if (failure.has(s.id)) what.append(el("p", "", `That didn't work: ${failure.get(s.id)}`));
+    box.append(what, acts);
+    out.push(box);
+  }
+  for (const u of state.failed) {
+    const box = el("div", "down"), what = el("div");
+    what.append(el("b", "", u.unit.replace(/\.service$/, "")), el("p", "", `Failed: ${u.description}. Its log: journalctl -u ${u.unit}`));
+    box.append(what);
+    out.push(box);
+  }
+  for (const p of state.problems) warn(`${p}.`);
+  return out;
+}
+
+// ── The tiles ──
+function meter(share) {
+  const m = el("div", "meter"), on = Math.min(20, share > 0 ? Math.max(1, Math.round(share * 20)) : 0);
+  for (let i = 0; i < 20; i++) m.append(el("i", i < on ? "on" : ""));
+  return m;
+}
+
+function tile(name, big, unit, picture, below, hot) {
+  const t = el("div", hot ? "tile hot" : "tile"), b = el("b", "", big);
+  b.append(" ", el("small", "", unit));
+  t.append(el("p", "", name), b, picture, el("p", "", below));
+  return t;
+}
+
+function spark(net) {
+  const s = svg("svg", { class: "spark", viewBox: "0 0 100 20", preserveAspectRatio: "none", "aria-hidden": "true" });
+  const top = Math.max(1000, ...net.received, ...net.sent);
+  for (const line of [net.received, net.sent]) {
+    s.append(svg("path", { d: `M${line.map((v, i) => `${((100 * i) / (line.length - 1)).toFixed(1)} ${(18.5 - (17 * v) / top).toFixed(1)}`).join("L")}` }));
+  }
+  return s;
+}
+
+function tiles() {
+  const h = state.host, net = state.net;
+  const most = (key) => state.services.filter((s) => s[key] != null).sort((a, b) => b[key] - a[key])[0];
+  const cpu = most("cpu"), ram = most("ram"), [ramUsed, ramUnit] = size(h.ram), [rx, rxUnit] = size(net?.rx ?? 0);
+  return [
+    tile("CPU", h.cpu == null ? "…" : percent(h.cpu).replace(" %", ""), "%", meter((h.cpu ?? 0) / 100), cpu?.cpu >= 0.5 ? `${cpu.name} ${percent(cpu.cpu)}` : "nothing busy", h.cpuMinute >= HIGH.cpu),
+    tile("RAM", ramUsed, `${ramUnit} of ${bytes(h.ramTotal)}`, meter(h.ram / h.ramTotal), ram ? `${ram.name} ${bytes(ram.ram)}` : "", (100 * h.ram) / h.ramTotal >= HIGH.ram),
+    net ? tile("Internet", rx, `${rxUnit}/s received`, spark(net), `${bytes(net.tx)}/s sent`) : tile("Internet", "…", "", meter(0), "no data"),
+    ...h.disks.map((d) => { const [n, u] = size(d.free); return tile(d.name, n, `${u} free`, meter(d.used / d.total), `${Math.round((100 * d.used) / d.total)} % used`, (100 * d.used) / d.total >= HIGH.disk); }),
+  ];
+}
+
+// ── Who is watching ──
+const work = (w) => [w.series, w.season != null && w.episode != null && `S${String(w.season).padStart(2, "0")}E${String(w.episode).padStart(2, "0")}`, w.title].filter(Boolean).join(" ");
+
+function watching() {
+  const w = state.watching;
+  if (w.error) return [el("p", "", `${w.error}.`)];
+  if (!w.now.length) return [el("p", "", w.last ? `Nobody right now. Last: ${w.last.user}, ${work(w.last)}, until ${when(w.last.ended)}.` : "Nobody right now.")];
+  return w.now.map((x) => {
+    const row = el("div", x.paused ? "w paused" : "w"), what = el("span", "", work(x));
+    what.title = work(x);
+    row.append(el("i"), el("b", "", x.user), what,
+      el("span", "where", [x.paused && "paused", x.device, x.converting && "converting", `${Math.max(1, Math.round(x.seconds / 60))} min`].filter(Boolean).join(", ")));
+    return row;
+  });
+}
+
+// ── The list ──
+const shownName = (s) => (sort === "group" && s.group === "Virtual machines" ? s.name.replace(/^VM: /, "") : s.name);
+
 function service(s) {
-  const busy = pending.get(s.id), now = busy ? "busy" : s.state;
-  const row = el("div", "s"), b = el("button"), on = open === s.id || now === "bad";
-  b.append(el("i", `dot ${now}`), el("span", "nm", s.name), el("span", "ver", s.version),
-    el("span", "num", now === "busy" ? "" : percent(s.cpu)),
-    el("span", "num", now === "ok" || now === "bad" ? bytes(s.ram) : now === "busy" ? "…" : now));
+  const now = kind(s), on = open === s.id, off = now === "asleep" || now === "stopped", row = el("div"), b = el("button", off ? "r off" : "r");
+  b.append(el("i", now === "ok" ? "q" : `q ${now}`), el("span", "nm", shownName(s)), el("span", "ver", s.version.split(" ")[0]),
+    el("span", s.cpu >= HIGH.serviceCpu ? "high" : s.cpu >= 0.05 ? "" : "z", off || now === "busy" ? "" : percent(s.cpu)),
+    el("span", off || now === "busy" ? "z" : (100 * s.ram) / state.host.ramTotal >= HIGH.serviceRam ? "high" : "", now === "busy" ? "…" : off || now === "unknown" ? now : bytes(s.ram)));
+  row.dataset.id = s.id;
   b.setAttribute("aria-expanded", on);
-  b.onclick = () => { open = open === s.id ? null : s.id; ask = null; drawState(); };
+  b.onclick = () => { open = on ? null : s.id; ask = null; drawState(); };
   row.append(b);
   if (!on) return row;
 
-  const box = el("div", "open"), acts = el("div", "acts");
-  const button = (text, f) => {
-    const x = el("button", "", text);
-    x.onclick = f;
-    acts.append(x);
-  };
-  const words = busy ? { start: "Starting", stop: "Stopping", restart: "Restarting" }[busy.action] : s.text + (s.since ? `, ${when(s.since)}` : "");
-  if (failure.has(s.id)) box.append(el("p", "bad", `That didn't work: ${failure.get(s.id)}`));
-  if (ask?.id === s.id && now !== "busy") {
-    const stop = ask.action === "stop";
-    const back = { container: "It stays off until you start it here, also after a reboot.", unit: "It stays off until you start it here. A reboot or a deploy can start it, too." }[s.kind];
-    box.append(el("p", "", stop ? `Stop ${s.name}? ${back}` : s.core));
-    button(stop ? "Yes, stop" : "Yes, restart", () => act(s, ask.action));
-    button("Cancel", () => { ask = null; drawState(); });
-  } else {
-    box.append(el("p", "", words), el("p", "", usage(s)));
-    if (s.note) box.append(el("p", "", s.note));
-    if (now !== "busy") {
-      const down = now === "stopped" || now === "asleep";
-      if (!down) button("Restart", () => { if (s.core) { open = s.id; ask = { id: s.id, action: "restart" }; drawState(); } else act(s, "restart"); });
-      if (down || (now === "bad" && !s.core)) button("Start", () => act(s, "start"));
-      if (!down && !s.core && s.kind !== "vm") button("Stop", () => { open = s.id; ask = { id: s.id, action: "stop" }; drawState(); });
-      if (traffic?.rows.some((r) => r.s === s.name)) {
-        button(svc === s.name ? "Show all traffic" : "Show traffic", () => {
-          svc = svc === s.name ? "" : s.name;
-          dir = "both";
-          drawTraffic();
-          drawState();
-          if (innerWidth < 1100) $("map").scrollIntoView({ behavior: "smooth", block: "center" });
-        });
-      }
-      if (s.url && now === "ok") {
-        const a = el("a", "", "Open");
-        a.href = s.url; a.target = "_blank"; a.rel = "noreferrer";
-        a.style.alignSelf = "center";
-        acts.append(a);
-      }
-    }
+  const box = el("div", "open"), more = [];
+  if (traffic?.rows.some((r) => r.s === s.name)) {
+    more.push(button(svc === s.name ? "All traffic" : "Show traffic", () => {
+      dir = "both";
+      choose(svc === s.name ? "" : s.name);
+      $("h-traffic").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    }));
   }
-  box.append(acts);
+  if (s.url && now === "ok") {
+    const a = el("a", "", "Open");
+    a.href = s.url; a.target = "_blank"; a.rel = "noreferrer";
+    more.push(a);
+  }
+  const [question, acts] = actions(s, more), busy = pending.get(s.id);
+  if (failure.has(s.id)) box.append(el("p", "bad", `That didn't work: ${failure.get(s.id)}`));
+  const facts = [s.version && `version ${s.version}`, s.parts > 1 && `${s.parts} parts`].filter(Boolean).join(", ");
+  box.append(el("p", "", busy ? DOING[busy.action] : question ?? [`${s.text}${s.since ? `, since ${when(s.since)}` : ""}`, facts].filter(Boolean).join(", ")));
+  if (s.note && !question) box.append(el("p", "", s.note));
+  if (acts.childNodes.length) box.append(acts);
   row.append(box);
   return row;
 }
 
-function drawState() {
-  if (!state) return;
-  const all = state.services, kind = (s) => (pending.has(s.id) ? "busy" : s.state);
-  const bad = all.filter((s) => kind(s) in RANK).sort((a, b) => RANK[kind(a)] - RANK[kind(b)]);
-  const n = (k) => all.filter((s) => kind(s) === k).length, wrong = bad.length + state.failed.length;
-  $("sum").textContent = wrong ? `${count(wrong, "thing needs", "things need")} attention` : "All services healthy";
-  document.title = wrong ? `(${wrong}) NAS` : "NAS";
-  $("sum2").textContent = [`${n("ok")} running`, n("busy") && `${n("busy")} changing`, n("stopped") && `${n("stopped")} stopped`, n("asleep") && `${n("asleep")} asleep until used`].filter(Boolean).join(", ");
+function table(title, rows) {
+  const g = el("div", "group"), h = el("div", "cols");
+  h.append(el("span"), el("b", "", title), el("span", "", "Version"), el("span", "", "CPU"), el("span", "", "RAM"));
+  g.append(h, ...rows.map(service));
+  return g;
+}
 
-  const h = state.host, meter = (name, text, share) => {
-    const d = el("div"), dd = el("dd", "", text), bar = el("i"), fill = el("b", share > 0.95 ? "full" : "");
-    fill.style.width = `${Math.round(100 * Math.min(1, share))}%`;
-    bar.append(fill);
-    dd.append(bar);
-    d.append(el("dt", "", name), dd);
-    return d;
-  };
-  $("host").replaceChildren(
-    meter("CPU", h.cpu == null ? "…" : percent(h.cpu), (h.cpu ?? 0) / 100),
-    meter("RAM", `${bytes(h.ram)} of ${bytes(h.ramTotal)}`, h.ram / h.ramTotal),
-    ...h.disks.map((d) => meter(d.name, `${bytes(d.free)} free`, d.used / d.total)),
-  );
-
-  // Typing or choosing must not be interrupted by a redraw: the list has only buttons, so keep the focus.
-  const list = [], focus = document.activeElement?.closest?.(".s")?.dataset.id, inside = document.activeElement?.closest?.(".acts") ? [...document.activeElement.parentNode.children].indexOf(document.activeElement) : -1;
-  const head = () => { const c = el("div", "cols"); c.append(el("span"), el("span"), el("span", "", "Version"), el("span", "", "CPU"), el("span", "", "RAM")); return c; };
-  const add = (title, rows) => { if (rows.length) list.push(el("h3", "", title), ...rows); };
-  add("Needs attention", [...state.failed.map((u) => { const f = el("div", "failed", u.unit); f.append(el("small", "", `Failed: ${u.description}`)); return f; }), ...bad.map(service)]);
-  const rest = all.filter((s) => !bad.includes(s));
-  list.push(head());
-  if (sort === "group") for (const g of new Set(all.map((s) => s.group))) add(g, rest.filter((s) => s.group === g).map(service));
-  else list.push(...rest.sort((a, b) => (b[sort] ?? -1) - (a[sort] ?? -1)).map(service));
-  $("list").replaceChildren(...list);
-  const names = [...bad, ...rest];
-  $("list").querySelectorAll(".s").forEach((r) => { const s = names.find((x) => x.name === r.querySelector(".nm").textContent); if (s) r.dataset.id = s.id; });
-  if (focus) {
-    const r = $("list").querySelector(`.s[data-id="${CSS.escape(focus)}"]`);
-    (inside >= 0 ? r?.querySelector(".acts")?.children[inside] : r?.firstChild)?.focus({ preventScroll: true });
+function drawServices() {
+  const words = find.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = state.services.filter((s) => words.every((w) => `${s.name} ${s.group} ${s.state}`.toLowerCase().includes(w)));
+  const n = innerWidth < 700 ? 1 : innerWidth < 1240 ? 2 : 3, columns = Array.from({ length: n }, () => ({ rows: 0, tables: [] }));
+  if (sort === "group") {
+    // The biggest group first, each to the shortest column; inside a column in the usual order. An opened
+    // row doesn't count, or the groups would jump.
+    const all = [...new Set(state.services.map((s) => s.group))].map((name, i) => ({ name, i, list: list.filter((s) => s.group === name) })).filter((g) => g.list.length);
+    for (const g of [...all].sort((a, b) => b.list.length - a.list.length || a.i - b.i)) {
+      const c = columns.reduce((a, b) => (b.rows < a.rows ? b : a));
+      c.rows += g.list.length + 2;
+      c.tables.push(g);
+    }
+    for (const c of columns) c.tables.sort((a, b) => a.i - b.i);
+    columns.sort((a, b) => (a.tables[0]?.i ?? 99) - (b.tables[0]?.i ?? 99));
+  } else {
+    list.sort(sort === "name" ? (a, b) => a.name.localeCompare(b.name) : (a, b) => (b[sort] ?? -1) - (a[sort] ?? -1));
+    const each = Math.ceil(list.length / n);
+    columns.forEach((c, i) => { const part = list.slice(i * each, (i + 1) * each); if (part.length) c.tables.push({ name: "Service", list: part }); });
   }
+  $("list").style.setProperty("--n", n);
+  const rows = columns.filter((c) => c.tables.length).map((c) => { const d = el("div"); d.append(...c.tables.map((g) => table(g.name, g.list))); return d; });
+  fill($("list"), rows.length ? rows : [el("p", "", "No service matches.")]);
+}
+
+function drawState() {
+  fill($("alerts"), alerts());
+  if (!state) return;
+  const n = (k) => state.services.filter((s) => kind(s) === k).length;
+  const down = state.services.filter((s) => s.state === "bad").length, wrong = down + state.failed.length + state.problems.length;
+  $("sum").textContent = !wrong ? "All services healthy" : wrong === down ? `${count(down, "service is", "services are")} down` : `${count(wrong, "thing needs", "things need")} attention`;
+  $("light").className = wrong ? "bad" : "ok";
+  document.title = wrong ? `(${wrong}) NAS` : "NAS";
+  $("sum2").textContent = [`${n("ok")} running`, n("busy") && `${n("busy")} changing`, n("stopped") && `${n("stopped")} stopped`, n("asleep") && `${n("asleep")} asleep until used`,
+    `up ${uptime(state.host.uptime)}`].filter(Boolean).join(", ");
+  $("at").textContent = `updated ${new Date(state.at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+  $("host").replaceChildren(...tiles());
+  $("watch").hidden = !state.watching;
+  if (state.watching) fill($("watching"), watching());
+  drawServices();
 }
 
 // ── Setting up ──
 function segment(box, items, set) {
   $(box).replaceChildren(...items.map(([v, text]) => {
-    const b = el("button", "", text);
+    const b = button(text, () => set(v));
     b.dataset.v = v;
-    b.onclick = () => set(v);
     return b;
   }));
 }
 segment("dir", [["both", "Both"], ["in", "In"], ["out", "Out"]], (v) => { dir = v; drawTraffic(); });
 segment("zoom", [["World", "World"], ["Europe", "Europe"]], (v) => { zoom = v; leave(); drawTraffic(); });
 segment("range", [["live", "Live"], ["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"]], (v) => { range = v; openDest = null; press("range", v); wakeTraffic(); });
-$("svc").onchange = (e) => { svc = e.target.value; drawTraffic(); drawState(); };
-$("sort").onchange = (e) => { sort = e.target.value; drawState(); };
+$("svc").onchange = (e) => choose(e.target.value);
+$("sort").onchange = (e) => { sort = e.target.value; if (state) drawServices(); };
+$("find").oninput = (e) => { find = e.target.value; if (state) drawServices(); };
 $("map").onpointermove = $("map").onpointerdown = point;
 $("map").onpointerleave = leave;
+let columns = 0;
+addEventListener("resize", () => {
+  const n = innerWidth < 700 ? 1 : innerWidth < 1240 ? 2 : 3;
+  if (state && n !== columns) drawServices();
+  columns = n;
+});
 
 const home = svg("g", { id: "home" });
 const label = svg("text", { "text-anchor": "middle", "font-weight": 600, "paint-order": "stroke", fill: "var(--text)", stroke: "var(--bg)" });
 label.textContent = "NAS";
-home.append(svg("circle", { fill: "var(--text)", stroke: "var(--bg)" }), label);
+home.append(svg("circle", { fill: "var(--bg)", stroke: "var(--text)" }), label);
 const land = svg("path", { class: "land" });
-$("svg").append(land, svg("g", { id: "arcs" }), svg("g", { id: "spots" }), home);
+const lines = [60, 30, 0, -30].map((lat) => `M0 ${(84 - lat) / 0.36}H1000`).concat([-150, -120, -90, -60, -30, 0, 30, 60, 90, 120, 150].map((lon) => `M${(lon + 180) / 0.36} -200V600`));
+$("svg").append(svg("path", { class: "net", d: lines.join("") }), land, svg("g", { id: "arcs" }), svg("g", { id: "spots" }), home);
 LAND.then((d) => land.setAttribute("d", d.trim()));
 new ResizeObserver(() => drawMap(groups())).observe($("map"));
 

@@ -78,6 +78,8 @@ with subtest("who gets in: only the group, only through the login, only from hom
     page = client("alice", "GET", "/")
     assert page["status"] == 200 and "<title>NAS</title>" in page["body"], page
     assert client("alice", "GET", "/../control.py")["status"] == 404
+    assert client("alice", "GET", "/plex-Regular.woff2")["status"] == 200
+    assert client("bob", "GET", "/plex-Regular.woff2")["status"] == 403
     out = world.succeed(f"curl -sk --resolve nas.internal.abdinghoff.org:443:192.168.178.161 --interface 9.9.9.9 -o /dev/null -w '%{{http_code}}' {PAGE}/")
     assert out == "403", out
 
@@ -107,7 +109,42 @@ with subtest("health, version and usage"):
     assert s["Shop"]["version"] == "3.1" and s["App"]["version"] == "1.5.2", s
     for n in ("Shop", "Notes", "App", "Caddy"):
         assert s[n]["ram"] > 100_000 and s[n]["cpu"] is not None, s[n]
+    assert len(got["net"]["received"]) == 56 and s["Shop"]["since"] is None, got["net"]
     assert got["host"]["ramTotal"] > 2e9 and got["host"]["disks"][0]["free"] > 0, got["host"]
+
+with subtest("who is watching, from Jellystat's database, and only that"):
+    assert got["watching"]["now"] == [] and got["watching"]["last"] == {
+        "user": "Anna", "title": "Pilot", "series": "Lights", "season": None, "episode": None, "ended": 1797793200}, got["watching"]
+    sql = "runuser -u postgres -- psql -d jellystat -c "
+    nas.succeed(sql + shlex.quote("""insert into jf_activity_watchdog values
+        ('2', 'Anna', 'Winter', 'Lights', 'e5', 'TV', false, 'DirectPlay', 600, now() - interval '5 minutes', '192.0.2.1'),
+        ('3', 'Ben', 'A Film', null, null, 'Tablet', true, 'Transcode', 90, now() - interval '1 hour', '192.0.2.2')"""))
+    for _ in range(10):
+        now = client("alice", "GET", "/api/state")["body"]["watching"]["now"]
+        if now:
+            break
+        nas.sleep(2)
+    anna, ben = now
+    assert 900 <= anna.pop("seconds") < 960 and anna == {"user": "Anna", "title": "Winter", "series": "Lights", "season": 2, "episode": 5,
+                                                         "device": "TV", "paused": False, "converting": False}, anna
+    assert ben["seconds"] == 90 and ben["paused"] and ben["converting"] and ben["series"] is None, ben
+    # Its role reads those columns and nothing else, and nobody but the page's user has it.
+    ask = "runuser -u nas-dashboard -- psql -XAtq -d jellystat -c "
+    nas.succeed(ask + shlex.quote('select "UserName" from jf_activity_watchdog'))
+    for forbidden in ('select "JF_API_KEY" from app_config', 'select "RemoteEndPoint" from jf_activity_watchdog', "delete from jf_activity_watchdog",
+                      'create table x (y int)'):
+        nas.fail(ask + shlex.quote(forbidden))
+    nas.fail("runuser -u jonaa -- psql -U nas-dashboard -d jellystat -c 'select 1'")
+    nas.succeed("systemctl restart nas-dashboard-watching")  # again, on what is there
+    # Without the database the rest of the page goes on.
+    nas.succeed("systemctl stop postgresql")
+    for _ in range(10):
+        body = client("alice", "GET", "/api/state")["body"]
+        if "error" in body["watching"]:
+            break
+        nas.sleep(2)
+    assert "error" in body["watching"] and body["problems"] == [], body["watching"]
+    nas.succeed("systemctl start postgresql.target")
 
 with subtest("stop, start, restart: a unit, a user unit, a container"):
     assert act("shop", "stop") == {"status": 200, "location": None, "body": {"ok": True}}
@@ -187,7 +224,8 @@ with subtest("refused: a core service's stop, unknown names, another site's requ
 
 with subtest("a crash is a problem, also of a unit that isn't on the list"):
     nas.succeed("systemctl kill -s KILL shop", "systemd-run --unit=broken --property=Type=oneshot false || true")
-    assert "shop is not running (signal)" in wait_state("Shop", "bad")["text"]
+    down = wait_state("Shop", "bad")
+    assert "shop is not running (signal)" in down["text"] and down["since"] > 0, down
     assert client("alice", "GET", "/api/state")["body"]["failed"] == []  # it may still recover
     act("shop", "start")
     wait_state("Shop", "ok")
@@ -215,7 +253,7 @@ with subtest("traffic: whose it is, which way, how much, where"):
         inside + "iptables -A INPUT -m conntrack --ctstate ESTABLISHED -j ACCEPT",
         f"ip route add 10.2.0.2 via {ip}",
         "iptables -t nat -A POSTROUTING -s 10.2.0.2 -o eth1 -j MASQUERADE",
-        "systemctl start fetch",  # a unit that lives for a moment
+        "systemctl start fetch",  # a unit that lives for a second
         "docker exec app curl -sS -o /dev/null http://140.82.121.4:8000/big",
     )
     # With the refused one above: four visits.
@@ -255,7 +293,7 @@ with subtest("the sums survive a restart, without addresses"):
 with subtest("nothing complained"):
     journal = nas.succeed("journalctl -b -u 'nas-dashboard*' -o cat --no-pager")
     print(journal)
-    for word in ("Traceback", "round ", "containers: ", "events: ", "status: ", "Permission"):
+    for word in ("Traceback", "round ", "containers: ", "events: ", "status: ", "Permission", "column"):
         assert word not in journal, word
     nas.fail("journalctl -b -u 'nas-dashboard*' -o cat --no-pager | grep -E '140\\.82\\.121\\.4|9\\.9\\.9\\.9'")
     assert "stop shop, asked by alice" in journal
