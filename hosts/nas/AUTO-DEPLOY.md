@@ -80,8 +80,7 @@ bump PR that `main` has overtaken (someone pushed the bump by hand) is closed by
 6. **Substitute only** (`max-jobs 0`): nothing is built or evaluated on the NAS.
 7. **Refuses** a release that changes a package in `statefulPackages` (from `nix store diff-closures`):
    for apps whose database migrates one way with nothing dumping it first. None today. Immich,
-   Jellyfin and Paperless dump their database before a new version starts (Jellyfin joins
-   `migratingPackages` once `jellyfin-cutover` has run). A PostgreSQL major already fails the build. It
+   Jellyfin and Paperless dump their database before a new version starts. A PostgreSQL major already fails the build. It
    stays refused until a newer release comes along. The compose stacks under `/volume2/docker` are not part of the
    system closure, so no deploy changes their images.
 8. **What it interrupts:** `switch-to-configuration dry-activate` lists the units a switch would
@@ -92,7 +91,7 @@ bump PR that `main` has overtaken (someone pushed the bump by hand) is closed by
     `switch`: sets the system profile, switches, waits for queued jobs, and rolls back to the running
     generation (`--set` to it, not "previous generation") if `switch-to-configuration` failed (it
     exits non-zero when a unit fails to start), sshd is down or `lan0` (`healthInterface`) has no
-    IPv4 address. One exception: a release that changes Immich or Paperless (`migratingPackages`)
+    IPv4 address. One exception: a release that changes Immich, Jellyfin or Paperless (`migratingPackages`)
     stays when only a unit failed, because the old version can't read a migrated database; the push
     names the failed units. A push either
     way, and a reminder when the kernel changed (a switch does not reboot).
