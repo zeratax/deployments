@@ -43,6 +43,8 @@
   sso-immich = import ./sso-immich.nix { inherit pkgs inputs; };
   # sso-paperless.nix: the same for Paperless, where people link their account once.
   sso-paperless = import ./sso-paperless.nix { inherit pkgs inputs; };
+  # sso-jellyfin.nix: the same for Jellyfin and its SSO plugin, in a real browser.
+  sso-jellyfin = import ./sso-jellyfin.nix { inherit pkgs inputs; };
   # The dashboard's logic: connection table, attribution, sums, health, refusals (no VM).
   dashboard-unit = import ../dashboard-test.nix { inherit pkgs; };
   # dashboard.nix for real: login through Authelia, start/stop/restart of units, user units and containers,
