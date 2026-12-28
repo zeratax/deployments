@@ -39,6 +39,8 @@
   caddy = import ./caddy.nix { inherit pkgs inputs; };
   # sso.nix: LLDAP + Authelia, provisioning, a real login, restarts.
   sso = import ./sso.nix { inherit pkgs inputs; };
+  # Passkeys, with a virtual one in Chromium: adding it, and logging in with it, also into an app.
+  sso-passkey = import ./sso-passkey.nix { inherit pkgs inputs; };
   # sso-immich.nix: a real Immich login through a real Authelia, and who is kept out.
   sso-immich = import ./sso-immich.nix { inherit pkgs inputs; };
   # sso-paperless.nix: the same for Paperless, where people link their account once.

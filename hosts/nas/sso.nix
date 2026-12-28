@@ -245,6 +245,11 @@ in
           enable_passkey_login = true;
           # Otherwise a passkey login on the page itself is followed by a request for the password.
           experimental_enable_passkey_uv_two_factors = true;
+          # Some browsers do not say whether a new key can log in on its own. Authelia then takes it for one
+          # that cannot, and at the login says it does not know it. Every key made here can (see
+          # discoverability below), so its first login may correct that. Documented as experimental and to
+          # be replaced one day: the VM test sso-passkey fails when it goes.
+          experimental_enable_passkey_upgrade = true;
           display_name = "abdinghoff.org";
           selection_criteria = {
             discoverability = "required"; # a passkey login has no username to look a key up by
