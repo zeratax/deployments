@@ -311,10 +311,56 @@ with subtest("the sums survive a restart, without addresses"):
     nas.fail("grep -aqE '140\\.82\\.121\\.4|9\\.9\\.9\\.9' /var/lib/nas-dashboard-traffic/traffic.sqlite*")
     nas.fail("runuser -u jonaa -- ls /var/lib/nas-dashboard-traffic")
 
+with subtest("the tiles' history: averages, who it was, and after a restart still there"):
+    nas.succeed("systemctl restart nas-dashboard")
+    for metric in ("cpu", "ram", "net", "ups"):
+        got = client("alice", "GET", f"/api/history?metric={metric}&range=1h")
+        assert got["status"] == 200, got
+        got = got["body"]
+        assert len(got["points"]) >= 5 and got["average"][0] > 0 and got["peak"][0] >= got["average"][0], got
+        assert got["until"] - got["since"] == 3660 and got["first"] <= got["points"][0][0], got
+        if metric == "ups":
+            assert got["cuts"] and got["cuts"][0][1] >= 1, got  # the one from above
+        else:
+            names = {i[0] for i in got["items"]}
+            assert names & {"Shop", "App", "Caddy"} and "Guest" not in names, names
+    for wrong in ("metric=cpu&range=1y", "metric=x&range=1h", ""):
+        assert client("alice", "GET", f"/api/history?{wrong}")["status"] == 400
+    assert client("bob", "GET", "/api/history?metric=cpu&range=1h")["status"] == 403
+    nas.fail("runuser -u jonaa -- ls /var/lib/nas-dashboard")
+
+with subtest("what takes the space: counted by one that can only look, into closed folders, too"):
+    assert client("alice", "GET", "/api/space?disk=System")["body"] == {"week": None}
+    nas.succeed(
+        "mkdir -p '/pool/Media/Movies/A Film' /pool/Media/torrents /pool/snapshots /pool/elsewhere",
+        "head -c 40000000 /dev/urandom > '/pool/Media/Movies/A Film/film.mkv'",
+        "ln '/pool/Media/Movies/A Film/film.mkv' /pool/Media/torrents/film.mkv",
+        "cp /pool/Media/torrents/film.mkv /pool/snapshots/",
+        "mount -t tmpfs none /pool/elsewhere && cp /pool/snapshots/film.mkv /pool/elsewhere/",
+        "chown -R jonaa /pool/Media && chmod 700 /pool/Media",
+    )
+    # Not while the disks are being checked.
+    nas.succeed("systemd-run --unit=btrfs-scrub --service-type=oneshot --no-block sleep 600", "systemctl start nas-dashboard-space")
+    nas.fail("test -e /var/lib/nas-dashboard-space/folders.json")
+    nas.succeed("systemctl stop btrfs-scrub", "systemctl start nas-dashboard-space")
+    got = client("alice", "GET", "/api/space?disk=System")["body"]
+    top = {name: (size, inside) for name, size, inside in got["folders"]}
+    size, pool = top["pool"]
+    assert [x[0] for x in pool] == ["Media"] and 39e6 < size < 41e6, pool
+    assert [(x[0], x[2]) for x in pool[0][2] if x[1] > 1e6] == [("Movies", [])], pool
+    assert "proc" not in top and "sys" not in top, top.keys()
+    assert client("alice", "GET", "/api/space?disk=Other")["body"] == {"week": None}
+    assert client("bob", "GET", "/api/space?disk=System")["status"] == 403
+    nas.fail("runuser -u jonaa -- cat /var/lib/nas-dashboard-space/folders.json")
+    # The next night it has nothing to do.
+    old = nas.succeed("stat -c %Y /var/lib/nas-dashboard-space/folders.json")
+    nas.succeed("systemctl start nas-dashboard-space")
+    assert nas.succeed("stat -c %Y /var/lib/nas-dashboard-space/folders.json") == old
+
 with subtest("nothing complained"):
     journal = nas.succeed("journalctl -b -u 'nas-dashboard*' -o cat --no-pager")
     print(journal)
-    for word in ("Traceback", "round ", "containers: ", "events: ", "status: ", "Permission", "column"):
+    for word in ("Traceback", "round ", "containers: ", "events: ", "status: ", "history: ", "Permission", "column"):
         assert word not in journal, word
     nas.fail("journalctl -b -u 'nas-dashboard*' -o cat --no-pager | grep -E '140\\.82\\.121\\.4|9\\.9\\.9\\.9'")
     assert "stop shop, asked by alice" in journal

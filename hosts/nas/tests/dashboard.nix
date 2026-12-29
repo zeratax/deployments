@@ -190,6 +190,10 @@ pkgs.testers.runNixOSTest {
         watching = true;
         ups = "ups0";
         vpnContainer = "tunnel";
+        space = {
+          skip = [ "/pool/snapshots" ];
+          last = [ "/pool/Media/torrents" ];
+        };
         disks = [
           {
             name = "System";

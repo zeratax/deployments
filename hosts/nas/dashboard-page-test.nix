@@ -30,6 +30,7 @@ let
         { name = "Hard disks"; }
         { name = "NVMe"; }
       ];
+      ups = "ups0";
       home = {
         lat = 52;
         lon = 8;

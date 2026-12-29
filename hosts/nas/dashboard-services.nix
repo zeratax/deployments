@@ -44,6 +44,14 @@ in
     torrents = "qBittorrent";
     watching = true;
     ups = "ups0";
+    space = {
+      skip = [
+        "/volume1/@btrbk"
+        "/volume1/@snapshot"
+        "/volume2/@btrbk"
+      ];
+      last = [ "/volume1/Media/torrents" ]; # mostly the library's files under a second name
+    };
     disks = [
       {
         name = "Hard disks";

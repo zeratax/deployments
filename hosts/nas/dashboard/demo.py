@@ -4,8 +4,8 @@ real pictures would show who the house talks to and what it watches.
   demo=$(nix build --no-link --print-out-paths .#nixosConfigurations.nas.config.system.build.nas-dashboard-demo)
   $demo serve [outage]      http://127.0.0.1:8791
   $demo shots <folder>      desktop and phone, dark and light, healthy and with an outage
-  $demo check               does the page stay put while its data changes? In WebKit (iPhones) and Chromium;
-                            also the VM-less test `dashboard-page`
+  $demo check               does the page stay put while its data changes, and do the tiles open? In WebKit
+                            (iPhones) and Chromium; also the VM-less test `dashboard-page`
 """
 
 import json
@@ -16,8 +16,10 @@ import random
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from history import RANGES
 from web import HEADERS
 
 PORT = 8791
@@ -94,11 +96,59 @@ def traffic(cfg):
     return {"range": "live", "vpn": True, "ok": True, "rows": rows, "tries": {"in": 41, "out": 0}, "home": cfg["home"], "torrents": "qBittorrent"}
 
 
+def history(cfg, metric, period):
+    """A day-and-night curve with a hole (the NAS was off) and, for the UPS, a power cut."""
+    length, step = RANGES[period]
+    r, now = random.Random(metric + period), time.time()
+    since = int(now // step * step) - length
+    base = {"cpu": [16], "ram": [13e9], "net": [1.4e6, 3e5], "ups": [66]}[metric]
+    swing = {"cpu": 0.5, "ram": 0.08, "net": 0.8, "ups": 0.12}[metric]
+    points, drift = [], 0
+    for t in range(since, since + length + step, step):
+        drift = drift * 0.9 + r.gauss(0, 0.2)
+        if not 0.30 < (t - since) / length < 0.36:
+            points.append([t, *(max(0, b * (1 + swing * (math.sin((t % 86400) / 13751 + i) + drift))) for i, b in enumerate(base))])
+    columns = list(zip(*points))[1:]
+    out = {"since": since, "until": since + length + step, "step": step, "points": points, "average": [sum(c) / len(c) for c in columns],
+           "peak": [max(c) * 1.2 for c in columns], "first": since - 1}
+    if metric == "ups":
+        return out | {"cuts": [[since + int(length * 0.7), 4]]}
+    names = [s["name"] for s in cfg["services"]]
+    r.shuffle(names)
+    shares = sorted((r.paretovariate(0.9) for _ in names), reverse=True)
+    items = [[n, *(b * 0.8 * s / sum(shares) for b in base)] for n, s in zip(names, shares)]
+    return out | {"items": [[n, *(v * length for v in vs)] for n, *vs in items] if metric == "net" else items}
+
+
+FOLDERS = {"Media": {"Movies": (11.2, 520, "Film"), "Shows": (8.9, 140, "Series"), "Animation": (3.1, 90, "Cartoon"), "Concerts": (1.6, 60, "Concert"), "Music": (0.4, 200, "Album"),
+                     "Audiobooks": (0.2, 40, "Book"), "Radio plays": (0.1, 30, "Play")},
+           "Archive": {"Old laptops": (4.1, 6, "Image"), "Recordings": (2.4, 80, "Tape"), "Scans": (0.6, 40, "Box")}, "Projects": {"Website": (0.9, 12, "Version"), "Game": (0.5, 9, "Build")},
+           "Photos": {"2025": (0.7, 12, "Month"), "2026": (0.9, 12, "Month")}, "Backups": {"Phones": (0.6, 5, "Phone")}, "Documents": {"Letters": (0.02, 30, "Letter")}}
+
+
+def space(disk, first):
+    """`first`: the big one. The other has not much on it."""
+    r, folders = random.Random(7), []
+    for top, inside in FOLDERS.items():
+        subs = []
+        for name, (tb, n, word) in inside.items():
+            parts = sorted((r.paretovariate(1.3) for _ in range(n)), reverse=True)
+            size = tb * 1e12 * (1 if first else 0.012)
+            subs.append([name, int(size), [[f"{word} {i + 1}" + (", with a rather long name" if i % 5 == 2 else ""), int(size * p / sum(parts)), []] for i, p in enumerate(parts)]])
+        folders.append([top, sum(s[1] for s in subs), subs])
+    return {"week": 1.2e11 if first else 2e8, "at": int(time.time() - 2 * 86400), "folders": sorted(folders, key=lambda f: -f[1])}
+
+
 class Handler(BaseHTTPRequestHandler):
     cfg, outage, watching, moves = None, False, True, 0
 
     def do_GET(self):
-        path = self.path.partition("?")[0]
+        path, _, query = self.path.partition("?")
+        q = dict(urllib.parse.parse_qsl(query))
+        if path == "/api/history":
+            return self.send(json.dumps(history(self.cfg, q["metric"], q["range"])).encode(), "application/json")
+        if path == "/api/space":
+            return self.send(json.dumps(space(q["disk"], q["disk"] == self.cfg["disks"][0]["name"])).encode(), "application/json")
         if path == "/api/state":
             some = self.watching if not self.moves else Handler.moves % 3 > 0
             return self.send(json.dumps(state(self.cfg, self.outage, some)).encode(), "application/json")
@@ -169,11 +219,55 @@ def check():
                 wide = page.evaluate("document.documentElement.scrollWidth")
                 fine = not jumps and same and not wrong and wide <= width and Handler.moves - before >= 3
                 bad = bad or not fine
+                if not opened:
+                    trouble = tiles(page, width)
+                    fine = fine and not trouble and not wrong
+                    print(f"{engine} {width} tiles: {trouble or 'ok'}", flush=True)
                 print(f"{engine} {width}{' opened' if opened else ''}: {'ok' if fine else 'WRONG'}, {Handler.moves - before} refreshes, jumps {jumps}, "
                       f"row kept {same}, {wide} px wide, errors {wrong}", flush=True)
                 page.context.close()
             browser.close()
     return bad
+
+
+def tiles(page, width):
+    """Opens every tile; what is wrong with its pop-up, if anything."""
+    trouble, kept = [], page.evaluate("scrollY")
+    names = page.eval_on_selector_all("#host .tile > p:first-child", "all => all.map((e) => e.textContent)")
+    if len(names) != 6:
+        trouble.append(f"tiles {names}")
+    for i, name in enumerate(names):
+        page.evaluate(f"document.querySelectorAll('#host .tile')[{i}].click()")
+        page.wait_for_selector("#pop .rects div" if i >= 4 else "#pop .area .l0", timeout=5000)
+        sizes = page.evaluate("[document.querySelector('#pop').scrollWidth - document.querySelector('#pop').clientWidth, document.documentElement.scrollWidth]")
+        if sizes[0] > 0 or sizes[1] > width:
+            trouble.append(f"{name}: too wide {sizes}")
+        if i < 4:
+            page.click("#pop .area", position={"x": 60, "y": 60})
+            if ":" not in page.inner_text("#pop .said"):
+                trouble.append(f"{name}: no value at the finger")
+            for period in ("7 days", "1 h"):
+                page.click(f"#pop-tabs button:text-is('{period}')")
+                page.wait_for_selector("#pop .area .l0", timeout=5000)
+        else:
+            # The areas say what the sizes say, and one tap further is the folder itself.
+            off = page.evaluate("""() => { const all = [...document.querySelectorAll('#pop .rects div')], box = document.querySelector('#pop .rects').getBoundingClientRect();
+              return all.filter((e) => { const r = e.getBoundingClientRect(); return r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1; }).length; }""")
+            page.locator("#pop .rects div").first.click()
+            page.click("#pick button")
+            inside = page.inner_text("#pop .crumbs")
+            page.wait_for_selector("#pop .by")
+            page.click("#pop .crumbs button")
+            if off or "/" not in inside or page.locator("#pop .crumbs").count():
+                trouble.append(f"{name}: {off} outside, inside {inside!r}")
+        if i % 2:
+            page.keyboard.press("Escape")
+        else:
+            page.click("#pop-x")
+        page.wait_for_selector("#pop", state="hidden")
+    if page.evaluate("scrollY") != kept:
+        trouble.append("the page behind moved")
+    return trouble
 
 
 def shots(folder):
@@ -187,7 +281,7 @@ def shots(folder):
             ("desktop-outage", 1500, True, True, True), ("phone-dark", 390, True, False, True), ("phone-outage", 390, False, True, False),
         ):
             Handler.outage, Handler.watching = outage, watching
-            page = browser.new_page(viewport={"width": width, "height": 900}, color_scheme="dark" if dark else "light", locale="en-GB")
+            page = browser.new_page(viewport={"width": width, "height": 900}, is_mobile=width < 700, has_touch=width < 700, color_scheme="dark" if dark else "light", locale="en-GB")
             wrong = []
             page.on("pageerror", lambda e, w=wrong: w.append(str(e)))
             page.goto(f"http://127.0.0.1:{PORT}/")
@@ -195,6 +289,17 @@ def shots(folder):
             page.wait_for_timeout(1500)
             page.screenshot(path=os.path.join(folder, name + ".png"), full_page=True)
             wide = page.evaluate("document.documentElement.scrollWidth")
+            for i, tile in enumerate(("cpu", "ram", "internet", "ups", "disks", "nvme") if not outage and watching else ("cpu", "", "", "", "disks") if not outage else ()):
+                if tile:
+                    page.evaluate(f"document.querySelectorAll('#host .tile')[{i}].click()")
+                    page.wait_for_selector("#pop .rects div" if i >= 4 else "#pop .area .l0")
+                    page.wait_for_timeout(200)
+                    page.screenshot(path=os.path.join(folder, f"{name}-{tile}.png"))
+                    if tile == "disks":
+                        page.click("#pop .legend button:nth-child(2)")
+                        page.wait_for_timeout(200)
+                        page.screenshot(path=os.path.join(folder, f"{name}-inside.png"))
+                    page.click("#pop-x")
             print(name, "ok" if not wrong and wide <= width else f"WRONG: {wrong}, {wide} px wide")
             page.close()
 
