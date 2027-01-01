@@ -1,10 +1,16 @@
 # The "Archive Browser" folder's VM: development of zeratax/archive-browser and of the standalone
 # archivers its downloader runs (`backends`). Shares: the folder ~/archive-browser (the repository,
 # writable); ~/backends/<repo> (one clone each, writable); from the vault projects/archive-browser (rw,
-# its AGENTS ro) and each backend's project notes (rw). The backends are code only: no cookies or
+# its AGENTS ro) and each backend's project notes (rw); ~/archive-db, a daily copy of the live databases
+# (ro, ./archive-browser-db.nix). The backends are code only: no cookies or
 # sign-ins, and nothing here downloads into the archive. The live archive it reaches only through ./archive-browser-api.nix: item data, tags and notes over
-# HTTP, no media and not the database file; no other LAN host. The test suite runs on its own temporary
+# HTTP, no media and not the live database file; no other LAN host. The test suite runs on its own temporary
 # data; the internet is for GitHub, Nix, PyPI and npm.
+#
+# `archive-dev start` (./archive-dev.sh) runs a checkout on its own copy of the database, at
+# https://archive-<port>.dev.internal.abdinghoff.org, ports 5180-5199: LAN and tailnet, behind the login,
+# group admin (../caddy.nix, ../sso.nix). Caddy takes its media and thumbnails from the live archive, so
+# they show in the browser and never enter the VM.
 let
   # The archivers archive-browser's downloader shells out to (its backend/archiver/sources/): repository
   # zeratax/<name>, vault folder projects/<name>. Each has a flake with its dev shell.
@@ -18,7 +24,7 @@ let
 in
 import ./vm.nix {
   name = "roam-archive";
-  net = 2;
+  net = 2; # ../caddy.nix has the address
   vcpu = 4;
   mem = 6144; # the strict type check, the test suite and the frontend build
   storeOverlaySize = 32768; # `nix develop` and the flake's checks; the backends' shells (hotaudio's Chromium)
@@ -50,6 +56,25 @@ import ./vm.nix {
     {
       programs.nix-ld.enable = true;
       environment.etc."uv/uv.toml".text = "python-preference = \"only-managed\"\n";
+
+      environment.systemPackages = [
+        (pkgs.writeShellApplication {
+          name = "archive-dev";
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.curl
+            pkgs.util-linux
+          ];
+          text = builtins.readFile ./archive-dev.sh;
+        })
+      ];
+      networking.firewall.allowedTCPPortRanges = [
+        {
+          from = 5180;
+          to = 5199;
+        }
+      ];
+      users.users.pi.linger = true; # test servers outlive Roam's connection
 
       # A backend's clone is made at the first boot that lacks it, with this VM's own token (it reaches
       # only githubRepos). Clones that exist are never touched: they hold the agents' work.
@@ -122,6 +147,13 @@ import ./vm.nix {
         source = "${roamHome}/archive-backends"; # made by pi-roam.nix
         mountPoint = backendDir;
         proto = "virtiofs";
+      }
+      {
+        tag = "archive-db";
+        source = "/var/cache/roam-archive-db"; # ./archive-browser-db.nix
+        mountPoint = "/home/pi/archive-db";
+        proto = "virtiofs";
+        readOnly = true;
       }
     ]
     # Each backend's notes, read-write like the project's own. None has an AGENTS folder.

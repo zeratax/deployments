@@ -122,9 +122,11 @@ let
         allow = localOnly;
       };
     };
-    # p<port>.dev.internal.abdinghoff.org: a dev server in the projects' VM (roam/projects.nix), LAN and
-    # tailnet only, behind Authelia (who: sso.nix). Agents run what answers there, so it must not see the
-    # login's cookie: with it, they could use the other apps as that person.
+    # p<port>.dev.internal.abdinghoff.org: a dev server in the projects' VM (roam/projects.nix);
+    # archive-<port>.dev…: a test server in Archive Browser's (roam/archive-browser.nix), whose media and
+    # thumbnails come from the live archive, read-only: the VM doesn't have them.
+    # LAN and tailnet only, behind Authelia (who: sso.nix). Agents run what answers there, so it must not see
+    # the login's cookie: with it, they could use the other apps as that person.
     "dev.internal.abdinghoff.org" = {
       zone = "abdinghoff";
       address = "*.dev.internal.abdinghoff.org";
@@ -133,12 +135,22 @@ let
         @home remote_ip ${lib.concatStringsSep " " localOnly}
         	handle @home {
         		@port header_regexp port Host ^p([3-9][0-9][0-9][0-9])\.dev\.
+        		@archive header_regexp archive Host ^archive-(51[89][0-9])\.dev\.
+        		@archiveFiles {
+        			header_regexp Host ^archive-51[89][0-9]\.dev\.
+        			method GET HEAD
+        			path /media/* /display/* /thumbs/*
+        		}
         		route {
         			forward_auth 127.0.0.1:9091 {
         				uri /api/authz/forward-auth
         			}
         			${dropLogin}
         			reverse_proxy @port 10.77.5.2:{re.port.1} {
+        				flush_interval -1
+        			}
+        			reverse_proxy @archiveFiles 127.0.0.1:8234
+        			reverse_proxy @archive 10.77.2.2:{re.archive.1} {
         				flush_interval -1
         			}
         			respond 404

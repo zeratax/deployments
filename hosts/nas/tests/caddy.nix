@@ -281,6 +281,11 @@ pkgs.testers.runNixOSTest {
             address = "10.77.5.2";
             prefixLength = 32;
           }
+          # Archive Browser's (roam/archive-browser.nix).
+          {
+            address = "10.77.2.2";
+            prefixLength = 32;
+          }
         ];
         systemd.services.dev-server = {
           wantedBy = [ "multi-user.target" ];
@@ -291,11 +296,20 @@ pkgs.testers.runNixOSTest {
           };
         };
 
+        systemd.services.archive-dev-server = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = {
+            ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 10.77.2.2 5180 5179 8180";
+            Restart = "on-failure";
+          };
+        };
+
         # The backends on their production ports, loopback only (zellij over TLS).
         systemd.services.backends = {
           wantedBy = [ "multi-user.target" ];
           before = [ "caddy.service" ];
-          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 127.0.0.1 8096 8989 7878 5055 2283 28981 5232 9091 17170 8082:${tlsFixtures}/zellij.pem:${tlsFixtures}/zellij.key";
+          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 127.0.0.1 8096 8989 7878 5055 2283 28981 5232 8234 9091 17170 8082:${tlsFixtures}/zellij.pem:${tlsFixtures}/zellij.key";
         };
 
         environment.systemPackages = [
