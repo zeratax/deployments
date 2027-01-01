@@ -7,6 +7,7 @@
 # run as `nix develop ~/projects/<tool>`, and Fourthwall's playwright dumper is run from the
 # ~/projects/archive-browser checkout (ARCHIVE_FOURTHWALL_DUMPER, set by the module).
 {
+  config,
   inputs,
   pkgs,
   ...
@@ -37,5 +38,14 @@
     # 2026-12-15: the creators page reads it, the nightly timers write it, and stuff/ is in no backup
     # set). backup/backup.sh dumps it.
     environment.ARCHIVE_ARCHIVER_DB_PATH = "/volume2/docker/archive-browser/archiver.db";
+    # Ingest reads a reddit post through Kagi Extract ($4 per 1,000) when nothing free finds its
+    # audio: backend/archiver/reddit_live.py. Without the file it just doesn't.
+    environment.ARCHIVE_KAGI_API_KEY_FILE = config.sops.secrets."kagi-api-key".path;
+  };
+
+  # A file of its own: made with the public keys only (`sops encrypt --age …`).
+  sops.secrets."kagi-api-key" = {
+    sopsFile = ./secrets/archive-browser.yaml;
+    owner = config.services.archive-browser.user;
   };
 }
