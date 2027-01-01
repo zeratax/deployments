@@ -275,6 +275,22 @@ pkgs.testers.runNixOSTest {
           serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 0.0.0.0 9999";
         };
 
+        # The projects' VM (roam/projects.nix), as far as Caddy sees it.
+        networking.interfaces.lo.ipv4.addresses = [
+          {
+            address = "10.77.5.2";
+            prefixLength = 32;
+          }
+        ];
+        systemd.services.dev-server = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = {
+            ExecStart = "${pkgs.python3}/bin/python3 ${echoServer} 10.77.5.2 3000 2999";
+            Restart = "on-failure";
+          };
+        };
+
         # The backends on their production ports, loopback only (zellij over TLS).
         systemd.services.backends = {
           wantedBy = [ "multi-user.target" ];

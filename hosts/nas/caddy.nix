@@ -64,7 +64,8 @@ let
   robots = "noindex,nofollow,nosnippet,noarchive,notranslate,noimageindex";
 
   # Every public route of Traefik (14 routers, 9 of them public, see the runbook), plus Home
-  # Assistant. zone: which token can write the `_acme-challenge` record (after CNAMEs).
+  # Assistant. zone: which token can write the `_acme-challenge` record (after CNAMEs). address: what the
+  # site and its certificate are for, when that is not the name itself (a wildcard).
   sites = {
     "media.dmnd.sh" = {
       zone = "dmnd";
@@ -121,6 +122,33 @@ let
         allow = localOnly;
       };
     };
+    # p<port>.dev.internal.abdinghoff.org: a dev server in the projects' VM (roam/projects.nix), LAN and
+    # tailnet only, behind Authelia (who: sso.nix). Agents run what answers there, so it must not see the
+    # login's cookie: with it, they could use the other apps as that person.
+    "dev.internal.abdinghoff.org" = {
+      zone = "abdinghoff";
+      address = "*.dev.internal.abdinghoff.org";
+      login = true; # dropped below, after Authelia has seen it
+      proxy = ''
+        @home remote_ip ${lib.concatStringsSep " " localOnly}
+        	handle @home {
+        		@port header_regexp port Host ^p([3-9][0-9][0-9][0-9])\.dev\.
+        		route {
+        			forward_auth 127.0.0.1:9091 {
+        				uri /api/authz/forward-auth
+        			}
+        			${dropLogin}
+        			reverse_proxy @port 10.77.5.2:{re.port.1} {
+        				flush_interval -1
+        			}
+        			respond 404
+        		}
+        	}
+        	handle {
+        		respond 403
+        	}'';
+      extra = ''header X-Robots-Tag "${robots}"'';
+    };
     "dav.abdinghoff.org" = {
       zone = "abdinghoff";
       proxy = "reverse_proxy 127.0.0.1:5232";
@@ -160,7 +188,7 @@ let
   ];
 
   site = host: s: ''
-    https://${host} {
+    https://${s.address or host} {
     	tls ${certDir host}/cert.pem ${certDir host}/key.pem
     	import edge_log ${host}
     	header >Strict-Transport-Security "max-age=${toString cfg.hstsMaxAge}"
@@ -375,7 +403,8 @@ in
       };
       # One cert per name. A later *.internal.abdinghoff.org wildcard is one more entry here
       # (zone abdinghoff, extraDomainNames) and its sites `useACMEHost` it: CADDY-CUTOVER.md.
-      certs = lib.mapAttrs (_: s: {
+      certs = lib.mapAttrs (host: s: {
+        domain = s.address or host;
         credentialFiles.HETZNER_API_TOKEN_FILE = cfg.acme.credentialFiles.${s.zone};
       }) sites;
     };
