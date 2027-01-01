@@ -198,6 +198,24 @@ with subtest("dev servers: 403 for the internet, by port for the LAN, which neve
     for port, code in ((2999, "404"), (22, "404"), (30000, "404"), (3001, "502")):
         assert dev(port, args="-o /dev/null -w '%{http_code}'") == code, port
 
+with subtest("Archive Browser's test servers: files from the live archive, read-only, the rest from the VM"):
+    def archive(port, path="/", args=""):
+        h = f"archive-{port}.dev.internal.abdinghoff.org"
+        return ha.succeed(f"curl -sk --max-time 10 --interface 192.168.178.50 --resolve {h}:443:192.168.178.161 {args} https://{h}{path}")
+    h = "archive-5180.dev.internal.abdinghoff.org"
+    for path in ("/", "/thumbs/1.webp"):
+        assert wan(f"-o /dev/null -w '%{{http_code}}' https://{h}{path}", h) == "403"
+    cookie = "-H 'Cookie: a=1; authelia_session=x'"
+    for path, port in (("/", 5180), ("/api/items", 5180), ("/mediathek", 5180), ("/media/../api/items", 5180),
+                       ("/media/a/b.mp4", 8234), ("/display/a.jpg", 8234), ("/thumbs/1.webp", 8234)):
+        got = json.loads(archive(5180, path, f"--path-as-is {cookie}"))
+        assert got["port"] == port, (path, got)
+        assert "authelia_session" not in got["cookie"] and "a=1" in got["cookie"], got
+    for method in ("POST", "PUT"):
+        assert json.loads(archive(5180, "/media/a", f"-X {method}"))["port"] == 5180, method
+    for port, code in ((5179, "404"), (8180, "404"), (5200, "404"), (5181, "502")):
+        assert archive(port, args="-o /dev/null -w '%{http_code}'") == code, port
+
 with subtest("zellij :8083: LAN, tailnet and loopback only (403 for the internet)"):
     code = acme.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' http://{nas_ip}:8083/")
     assert code == "403", code
