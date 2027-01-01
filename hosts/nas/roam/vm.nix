@@ -8,6 +8,7 @@
   storeOverlaySize ? 8192, # MB, sparse: what Nix fetches and builds in the VM
   cacheSize ? 4096, # MB, sparse: ~/.cache
   githubRepos ? [ ], # zeratax/<repo>: contents and pull requests, write; CI results, read; none: no token
+  githubList ? null, # instead of githubRepos: a file on the NAS with a line `repo <name>` for each, read at every mint
   lan ? [ ], # [ { host = "192.168.…"; ports = [ … ]; } ], TCP; the rest of the LAN is closed
   authorizedKeys, # public keys that sign in as pi, Roam's SSH host for this folder
   shares, # the folder and its notes, from `{ roamHome, vault }`
@@ -60,7 +61,7 @@ let
   uid = 1120; # roam's (pi-roam.nix)
 
   # Without repositories no token at all: a request that names none could get every repository.
-  hasRepos = githubRepos != [ ];
+  hasRepos = githubRepos != [ ] || githubList != null;
   tokenRequest = builtins.toJSON {
     repositories = githubRepos;
     permissions = {
@@ -73,6 +74,19 @@ let
       actions = "read";
     };
   };
+
+  # With githubList: the same request for the repositories on it; an empty list takes the token away.
+  mintListed = pkgs.writeShellScript "${name}-github-token" ''
+    set -eu
+    repos=$(${lib.getExe pkgs.jq} -cRn '[inputs | capture("^repo\\s+(?<name>[A-Za-z0-9._-]+)\\s*$").name] | unique' <"$CREDENTIALS_DIRECTORY/list")
+    echo "repositories: $repos"
+    if [ "$repos" = "[]" ]; then
+      ${pkgs.coreutils}/bin/rm -f "$RUNTIME_DIRECTORY/token"
+      exit 0
+    fi
+    exec ${lib.getExe piRoamGithub.mintToken} "$(${lib.getExe pkgs.jq} -cn --argjson repos "$repos" \
+      --argjson request ${lib.escapeShellArg tokenRequest} '$request + { repositories: $repos }')"
+  '';
 
   # Before each start: the sshd host key (made once, so Roam's trusted key stays valid) and
   # what the folder adds (prepareExtra).
@@ -395,13 +409,22 @@ in
 
   # The VM's own GitHub token, for its repositories only.
   systemd.services."${name}-github-token" = lib.mkIf hasRepos {
-    description = "GitHub App token for VM ${name} (${lib.concatStringsSep ", " githubRepos} only)";
+    description = "GitHub App token for VM ${name} (${
+      if githubList != null then "the listed repositories" else lib.concatStringsSep ", " githubRepos
+    } only)";
+    unitConfig = lib.mkIf (githubList != null) { ConditionPathExists = githubList; };
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     onFailure = [ config.nas.notify.onFailure ];
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = "${lib.getExe piRoamGithub.mintToken} ${lib.escapeShellArg tokenRequest}";
+      ExecStart =
+        if githubList != null then
+          mintListed
+        else
+          "${lib.getExe piRoamGithub.mintToken} ${lib.escapeShellArg tokenRequest}";
+      # systemd reads the list: root without capabilities can't look into roam's home.
+      LoadCredential = lib.mkIf (githubList != null) [ "list:${githubList}" ];
       User = "root"; # to read the App's 0400 key; no capabilities
       Group = "roam";
       RuntimeDirectory = name; # runDir, kept between runs
@@ -431,6 +454,11 @@ in
       OnBootSec = "1min";
       OnUnitActiveSec = "45min"; # tokens last 1 h
     };
+  };
+
+  systemd.paths."${name}-github-token" = lib.mkIf (githubList != null) {
+    wantedBy = [ "paths.target" ];
+    pathConfig.PathChanged = githubList;
   };
 
   systemd.services."${name}-prepare" = {

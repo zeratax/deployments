@@ -62,6 +62,8 @@
   roam-vm-switch = import ./roam-vm-switch.nix { inherit pkgs; };
   # roam/vm.nix: a VM that hangs at its start is killed and started again.
   roam-vm-hung = import ./roam-vm-hung.nix { inherit pkgs; };
+  # roam/projects.nix: the list decides the token and the notes of a running VM's shares.
+  roam-projects = import ./roam-projects.nix { inherit pkgs; };
   # roam/dev-shell.nix: the dev shell for every command in a folder VM (no VM).
   roam-dev-shell = import ./roam-dev-shell.nix { inherit pkgs; };
   # The kexec dry-run image on a replica: every disk stays byte-identical, md/LVM/btrfs only on
