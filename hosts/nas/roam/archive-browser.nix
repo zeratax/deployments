@@ -1,17 +1,33 @@
-# The "Archive Browser" folder's VM: development of zeratax/archive-browser. Shares: the folder
-# ~/archive-browser (the repository, writable); from the vault projects/archive-browser (rw, its AGENTS
-# ro). The live archive it reaches only through ./archive-browser-api.nix: item data, tags and notes over
+# The "Archive Browser" folder's VM: development of zeratax/archive-browser and of the standalone
+# archivers its downloader runs (`backends`). Shares: the folder ~/archive-browser (the repository,
+# writable); ~/backends/<repo> (one clone each, writable); from the vault projects/archive-browser (rw,
+# its AGENTS ro) and each backend's project notes (rw). The backends are code only: no cookies or
+# sign-ins, and nothing here downloads into the archive. The live archive it reaches only through ./archive-browser-api.nix: item data, tags and notes over
 # HTTP, no media and not the database file; no other LAN host. The test suite runs on its own temporary
 # data; the internet is for GitHub, Nix, PyPI and npm.
+let
+  # The archivers archive-browser's downloader shells out to (its backend/archiver/sources/): repository
+  # zeratax/<name>, vault folder projects/<name>. Each has a flake with its dev shell.
+  backends = [
+    "audiochan"
+    "hotaudio"
+    "patreon-dl"
+    "pawchive"
+  ];
+  backendDir = "/home/pi/backends";
+in
 import ./vm.nix {
   name = "roam-archive";
   net = 2;
   vcpu = 4;
   mem = 6144; # the strict type check, the test suite and the frontend build
-  storeOverlaySize = 24576; # `nix develop` and the flake's checks
+  storeOverlaySize = 32768; # `nix develop` and the flake's checks; the backends' shells (hotaudio's Chromium)
   cacheSize = 8192; # uv, npm
-  githubRepos = [ "archive-browser" ];
-  devShells = [ "/home/pi/archive-browser" ]; # node, ffmpeg, Playwright's browser, …
+  githubRepos = [ "archive-browser" ] ++ backends;
+  devShells = [
+    "/home/pi/archive-browser" # node, ffmpeg, Playwright's browser, …
+  ]
+  ++ map (b: "${backendDir}/${b}") backends;
   lan = [
     {
       host = "10.77.2.1"; # the NAS's end of this VM's network
@@ -29,10 +45,44 @@ import ./vm.nix {
   # that, but only to programs not built by Nix, so uv has to use its own Python, not the Nix one on PATH.
   # uv keeps it in ~/.local/share/uv; ~ is a tmpfs, so that is a link into the cache disk (a .venv in
   # the folder points there).
-  guest = {
-    programs.nix-ld.enable = true;
-    environment.etc."uv/uv.toml".text = "python-preference = \"only-managed\"\n";
-  };
+  guest =
+    { pkgs, ... }:
+    {
+      programs.nix-ld.enable = true;
+      environment.etc."uv/uv.toml".text = "python-preference = \"only-managed\"\n";
+
+      # A backend's clone is made at the first boot that lacks it, with this VM's own token (it reaches
+      # only githubRepos). Clones that exist are never touched: they hold the agents' work.
+      systemd.services.clone-backends = {
+        description = "Clone the archive backends that are missing in ${backendDir}";
+        wantedBy = [ "multi-user.target" ];
+        wants = [ "network-online.target" ];
+        after = [
+          "network-online.target"
+          "systemd-tmpfiles-setup.service"
+        ];
+        unitConfig.RequiresMountsFor = [ backendDir ];
+        path = [
+          pkgs.git
+          pkgs.jujutsu
+        ];
+        environment.HOME = "/home/pi";
+        serviceConfig = {
+          Type = "oneshot";
+          User = "pi";
+          Group = "pi";
+        };
+        script = ''
+          cd ${backendDir}
+          for repo in ${toString backends}; do
+            [ ! -e "$repo" ] || continue
+            jj git clone --colocate "https://github.com/zeratax/$repo.git" "$repo.cloning" &&
+              mv "$repo.cloning" "$repo" ||
+              { echo "cloning $repo failed" >&2; rm -rf "$repo.cloning"; }
+          done
+        '';
+      };
+    };
   guestTmpfiles = [
     "d /home/pi/.cache/uv-data 0755 pi pi -"
     "d /home/pi/.local 0755 pi pi -"
@@ -67,5 +117,18 @@ import ./vm.nix {
         proto = "virtiofs";
         readOnly = true;
       }
-    ];
+      {
+        tag = "archive-backends";
+        source = "${roamHome}/archive-backends"; # made by pi-roam.nix
+        mountPoint = backendDir;
+        proto = "virtiofs";
+      }
+    ]
+    # Each backend's notes, read-write like the project's own. None has an AGENTS folder.
+    ++ map (b: {
+      tag = "atlas-${b}";
+      source = "${vault}/projects/${b}";
+      mountPoint = "/home/pi/atlas/projects/${b}";
+      proto = "virtiofs";
+    }) backends;
 }
