@@ -143,6 +143,17 @@ in
 {
   system.build.nasSmbGuards = pkgs.writeText "nas-smb-guards" (lib.concatLines guardLines);
 
+  # Only for the archive-kaine share. Its Samba password is set by hand like every other account's
+  # (passdb isn't declarative, see the top): `smbpasswd -a kaine-pi`; kaine keeps it root-only.
+  users.users.kaine-pi = {
+    uid = 1160;
+    isSystemUser = true;
+    group = "kaine-pi";
+    shell = pkgs.shadow; # nologin
+    description = "Samba, read-only Archive for kaine";
+  };
+  users.groups.kaine-pi.gid = 1160;
+
   services.samba = {
     enable = true;
     # LAN only: the ports are opened on lan0 below, not on every interface (no tailscale,
@@ -260,6 +271,21 @@ in
         withRecycle = true;
         hideUnreadable = false; # as on UGOS
       };
+      # The Archive for GPU jobs on kaine: read-only, one account, one address. kaine mounts it
+      # as root for its `pi` user (Pi Roam's SSH host there), which itself can't reach the LAN.
+      archive-kaine = {
+        path = "/volume1/Archive";
+        comment = "Archive, read-only, for GPU jobs on kaine";
+        browseable = "no";
+        "read only" = "yes";
+        "valid users" = [ "kaine-pi" ];
+        "force user" = "jonaa"; # reads as jonaa, like Archive; nothing can be written
+        "force group" = "admin";
+        "hide unreadable" = "no";
+        "hosts allow" = [ "192.168.178.67" ];
+        "hosts deny" = [ "ALL" ];
+      }
+      // guarded "/volume1";
       Games = gated {
         path = "/volume1/Games";
         mountPoint = "/volume1";
