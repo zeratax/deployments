@@ -12,7 +12,8 @@ SITES = {
     "dav.abdinghoff.org": 5232,
     "auth.abdinghoff.org": 9091,
 }
-ALL = list(SITES) + ["smart.abdinghoff.org", "nas.internal.abdinghoff.org"]
+ALL = list(SITES) + ["smart.abdinghoff.org", "nas.internal.abdinghoff.org", "dev.internal.abdinghoff.org"]
+WILDCARD = {"dev.internal.abdinghoff.org": "*.dev.internal.abdinghoff.org"}
 GATE = "/var/lib/caddy-edge/enabled.caddyfile"
 ROOT = "/tmp/pebble-root.pem"
 
@@ -62,7 +63,7 @@ with subtest("one cert per name from the fake CA, each with the token of its zon
         # acme-<name> puts a self-signed (minica) placeholder there first; the order replaces it.
         nas.wait_until_succeeds(f"openssl x509 -in /var/lib/acme/{h}/cert.pem -noout -issuer | grep -q Pebble", timeout=300)
         san = nas.succeed(f"openssl x509 -in /var/lib/acme/{h}/cert.pem -noout -ext subjectAltName")
-        assert f"DNS:{h}" in san, (h, san)
+        assert f"DNS:{WILDCARD.get(h, h)}" in san, (h, san)
         mode = nas.succeed(f"stat -c '%U:%G %a' /var/lib/acme/{h}/key.pem").strip()
         assert mode.split(":")[1].startswith("caddy"), (h, mode)
     lego_log = nas.succeed("journalctl -b -u 'acme-order-renew-*' --no-pager")
@@ -183,6 +184,19 @@ with subtest("the dashboard's name: 403 for the internet, the login and then its
     # The stand-in for Authelia lets everyone in; the page itself isn't here, only in ./dashboard.nix.
     out = ha.succeed(f"curl -sk --max-time 10 --interface 192.168.178.50 --resolve {h}:443:192.168.178.161 -o /dev/null -w '%{{http_code}}' https://{h}/")
     assert out == "502", out
+
+with subtest("dev servers: 403 for the internet, by port for the LAN, which never see the login's cookie"):
+    def dev(port, path="/", args=""):
+        h = f"p{port}.dev.internal.abdinghoff.org"
+        return ha.succeed(f"curl -sk --max-time 10 --interface 192.168.178.50 --resolve {h}:443:192.168.178.161 {args} https://{h}{path}")
+    h = "p3000.dev.internal.abdinghoff.org"
+    assert wan(f"-o /dev/null -w '%{{http_code}}' https://{h}/", h) == "403"
+    # The stand-in for Authelia lets everyone in (who: ./sso.py).
+    got = json.loads(dev(3000, "/x?y=1", "-H 'Cookie: a=1; authelia_session=x'"))
+    assert got["port"] == 3000 and got["path"] == "/x?y=1" and got["host"] == h, got
+    assert "authelia_session" not in got["cookie"] and "a=1" in got["cookie"], got
+    for port, code in ((2999, "404"), (22, "404"), (30000, "404"), (3001, "502")):
+        assert dev(port, args="-o /dev/null -w '%{http_code}'") == code, port
 
 with subtest("zellij :8083: LAN, tailnet and loopback only (403 for the internet)"):
     code = acme.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' http://{nas_ip}:8083/")

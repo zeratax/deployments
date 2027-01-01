@@ -1,6 +1,7 @@
 # nas: VMs that Pi Roam's folders work in (microvm.nix), so a folder's agents run their commands
 # in a machine of their own instead of as `roam` on the NAS (design: vault "hosts/nas/Pi Roam on
-# NixOS"). One file per folder in roam/: what it may see and reach; roam/vm.nix makes the VM from it.
+# NixOS"). One file per folder in roam/ (ordinary projects share one: roam/projects.nix): what it may see
+# and reach; roam/vm.nix makes the VM from it.
 #
 # How Roam uses one: an SSH host "microvm - <folder>" in the folder's Settings (Host 127.0.0.1, Port
 # 2200+<net>, User pi). Its public key is in the folder's file (authorizedKeys), nowhere else; the private
@@ -34,6 +35,7 @@
     ./roam/arr-stack.nix
     ./roam/arr-stack-api.nix
     ./roam/homeassistant.nix
+    ./roam/projects.nix
     ./roam/security-watch.nix
   ];
 

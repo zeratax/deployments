@@ -237,6 +237,16 @@ in
               domain = "second-factor.abdinghoff.org";
               policy = "two_factor";
             }
+            # Dev servers (caddy.nix) show whatever a project is about: not for everyone with an account.
+            {
+              domain = "*.dev.internal.abdinghoff.org";
+              subject = "group:admin";
+              policy = "one_factor";
+            }
+            {
+              domain = "*.dev.internal.abdinghoff.org";
+              policy = "deny";
+            }
           ];
         };
         # Whoever has a passkey confirms further ones with it instead of a one-time code.

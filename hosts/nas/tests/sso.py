@@ -107,6 +107,23 @@ with subtest("one factor opens an app, and the signed-in person can start adding
     code, body = portal(*register)
     assert code == "200" and "abdinghoff.org" in body, (code, body)
 
+with subtest("dev servers: the login page for strangers, only for the group admin"):
+    def dev(cookie=""):
+        return nas.succeed(
+            "curl -s -o /dev/null -w '%{http_code}' -H 'X-Forwarded-Method: GET' -H 'X-Forwarded-Proto: https' "
+            "-H 'X-Forwarded-Host: p3000.dev.internal.abdinghoff.org' -H 'X-Forwarded-Uri: /' -H 'Accept: text/html' "
+            f"-H 'Cookie: {cookie}' http://127.0.0.1:9091/api/authz/forward-auth")
+    assert dev() == "302", dev()
+    assert dev(session) == "403", dev(session)
+    gql('mutation { createUser(user: {id: "root2", email: "root2@example.org", displayName: "Admin"}) { id } }')
+    gid = [g["id"] for g in gql("{ groups { id displayName } }")["groups"] if g["displayName"] == "admin"][0]
+    gql(f'mutation {{ addUserToGroup(userId: "root2", groupId: {gid}) {{ ok }} }}')
+    nas.succeed(f"lldap_set_password -b http://127.0.0.1:17170 --admin-password {ADMIN} -u root2 -p root2s-password")
+    assert login("root2", "root2s-password") == "200"
+    other = re.findall(r"(?im)^set-cookie: (authelia_session=[^;]+)", nas.succeed("cat /tmp/headers"))[0]
+    assert dev(other) == "200", dev(other)
+
+
 def mails():
     return json.loads(nas.succeed("curl -fsS http://127.0.0.1:8025/api/v1/messages"))["messages"]
 

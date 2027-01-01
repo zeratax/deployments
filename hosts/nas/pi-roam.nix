@@ -18,8 +18,11 @@
 #                     (roam/arr-stack.nix)
 #   security-watch/   the Security Watch project's folder: a clone of its repository, worked on in its
 #                     VM (roam/security-watch.nix)
+#   projects/<name>/  the ordinary projects, one folder each; worked on in the VM they share
+#                     (roam/projects.nix)
 #   plugins/<name>/   our own plugins, one repository each, installed as folder sources
 #   .config/pi/       the agents' AGENTS.md and mcp.json (Roam's); .config/house/influx.env (HA folder)
+#                     and projects-vm.list (what the projects' VM gets, roam/projects.nix)
 #   .local/share/pi/  Roam's data: store, sign-ins, and the scratch folder Roam makes per session
 #   .ssh/             one key per folder VM whose profile names it (roam/*.nix, authorizedKeys)
 #   caches            .cache, .npm and the like
@@ -258,6 +261,7 @@ in
     "d ${home}/archive-backends 0700 roam roam -"
     "d ${home}/arr-stack 0700 roam roam -"
     "d ${home}/security-watch 0700 roam roam -"
+    "d ${home}/projects 0700 roam roam -"
     "d ${home}/.config 0700 roam roam -"
     "d ${home}/.config/house 0700 roam roam -"
     "d ${home}/.config/git 0700 roam roam -"

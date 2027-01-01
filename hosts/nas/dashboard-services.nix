@@ -31,6 +31,10 @@ let
       name = "roam-arr";
       net = 4;
     };
+    "Projects" = {
+      name = "roam-proj";
+      net = 5;
+    };
     "Home Assistant" = {
       name = "roam-ha";
       net = 1;
@@ -402,6 +406,7 @@ in
       "dav.abdinghoff.org" = "Radicale";
       "roam.abdinghoff.org" = "Pi Roam";
       "smart.abdinghoff.org" = "Home Assistant";
+      "dev.internal.abdinghoff.org" = "Dev servers (Pi Roam's projects)";
     };
   };
 }

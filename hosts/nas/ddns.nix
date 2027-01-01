@@ -41,6 +41,7 @@ let
       ];
       # Names for the LAN: they always point at this address, and are created when missing.
       fixed."nas.internal" = "192.168.178.161";
+      fixed."*.dev.internal" = "192.168.178.161"; # dev servers (caddy.nix)
     };
   };
 
@@ -128,6 +129,7 @@ let
         fi
       }
 
+      set -f # "*.dev.internal" is a name, not a pattern
       fixed=""
       for arg in "$@"; do
         if [ "$arg" = -- ]; then
