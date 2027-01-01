@@ -15,6 +15,7 @@
   prepareExtra ? "", # shell, run on the NAS as root before each start
   guestTmpfiles ? [ ], # tmpfiles rules in the VM
   guest ? { }, # more NixOS configuration for the VM
+  devShells ? [ ], # folders in the VM whose flake's dev shell every command there gets (./dev-shell.nix)
   bootSeconds ? 120, # a start without sshd after this long is hung
   retrySeconds ? 3600, # between two starts once 3 in a row hung
 }:
@@ -151,7 +152,12 @@ in
   microvm.vms.${name} = {
     autostart = false; # started by <name>-ssh.socket
     config =
-      { lib, pkgs, ... }:
+      {
+        config,
+        lib,
+        pkgs,
+        ...
+      }:
       {
         imports = [ guest ];
         system.stateVersion = hostStateVersion;
@@ -292,6 +298,14 @@ in
           python3
           uv
         ];
+        # Set by PAM at the SSH login, so Roam's daemon and every command it starts have it.
+        environment.sessionVariables = lib.mkIf (devShells != [ ]) {
+          BASH_ENV = "${import ./dev-shell.nix {
+            inherit pkgs;
+            folders = devShells;
+            nix = config.nix.package;
+          }}";
+        };
         environment.etc.gitconfig.source = piRoamGithub.mkGitConfig "/run/roam/token";
         nix.settings.experimental-features = [
           "nix-command"

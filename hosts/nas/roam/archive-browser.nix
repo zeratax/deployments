@@ -11,6 +11,7 @@ import ./vm.nix {
   storeOverlaySize = 24576; # `nix develop` and the flake's checks
   cacheSize = 8192; # uv, npm
   githubRepos = [ "archive-browser" ];
+  devShells = [ "/home/pi/archive-browser" ]; # node, ffmpeg, Playwright's browser, …
   lan = [
     {
       host = "10.77.2.1"; # the NAS's end of this VM's network

@@ -8,6 +8,7 @@ import ./vm.nix {
   name = "roam-watch";
   net = 3;
   githubRepos = [ "security-watch" ];
+  devShells = [ "/home/pi/security-watch" ];
 
   # Its private half is roam's ~/.ssh/roam-watch on the NAS (as in archive-browser.nix).
   authorizedKeys = [
