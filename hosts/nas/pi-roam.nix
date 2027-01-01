@@ -45,6 +45,12 @@ let
   home = "/var/lib/pi-roam";
   haFolder = "${home}/homeassistant"; # the Home Assistant project's folder
   roam = pkgs.pi-roam;
+  # Roam's own Node for the agents: checking a plugin needs the version Roam asks for, which nixpkgs
+  # can lag behind. Only these names, so nothing else of Roam's reaches PATH.
+  roamNode = pkgs.runCommand "pi-roam-node" { } ''
+    mkdir -p $out/bin
+    ln -s ${roam}/lib/pi-roam/node/bin/{node,npm,npx} $out/bin/
+  '';
 
   # GitHub: the App "Pi Roam Bot" (installed on all of zeratax's repos; Contents, Pull requests,
   # Artifact metadata; Checks, Commit statuses and Actions to read; no Workflows). `main` everywhere
@@ -129,6 +135,10 @@ let
       	email = ${github.botEmail}
       [credential "https://github.com"]
       	helper = ${mkGitCredential tokenFile}
+      # The token works over https only, so ssh remotes go there too (git, jj, Nix's git+ssh inputs).
+      [url "https://github.com/"]
+      	insteadOf = git@github.com:
+      	insteadOf = ssh://git@github.com/
     '';
 
   # gh with the current installation token (the token changes every 45 min, so no gh login).
@@ -329,6 +339,13 @@ in
       which
       file
       procps
+      # What agents expect on any Linux: hostname, ss and ip, findmnt and setsid, getent, perl.
+      hostname
+      iproute2
+      util-linux
+      getent
+      perl
+      roamNode
       git
       jujutsu
       openssh
@@ -346,6 +363,10 @@ in
       HOME = home;
       # nix-shell -p / `#!/usr/bin/env nix-shell`, as for the user units (user-services.nix).
       NIX_PATH = lib.concatStringsSep ":" config.nix.nixPath;
+      # Python wheels with native code (pandas, numpy) need libstdc++, which nix-ld (base.nix) gives only
+      # to programs not built by Nix: so uv takes its own Python, not the one on PATH. As in
+      # roam/archive-browser.nix.
+      UV_PYTHON_PREFERENCE = "only-managed";
     };
     serviceConfig = {
       Type = "forking";
