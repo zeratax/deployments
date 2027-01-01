@@ -132,8 +132,11 @@ publish(1, A, base)
 
 with subtest("in-use checks: Roam runs, a VM's roam-idle reports, interactive logins, archive jobs"):
     machine.succeed(checks["roam-run"])
-    roam("running")
+    roam("busy")
     assert machine.execute(checks["roam-run"])[0] == 1
+    # an aborted run is over, though the conversation keeps it until it runs again
+    roam("stopped")
+    machine.succeed(checks["roam-run"])
     roam("idle")
     # an unreadable store counts as in use
     machine.succeed(f"mv {ROAM_STORE} {ROAM_STORE}.away")
@@ -191,7 +194,7 @@ with subtest("polling: 200 with an ETag, then 304"):
 with subtest("dry-activate mode: asap waits for the Roam run it would interrupt, then reports"):
     publish(2, B, rel["sw-roam"])
     request(1, B, "asap", [11])
-    roam("running")
+    roam("busy")
     run()
     expect(1, "queued", "waiting for: a Roam agent run")
     run()
@@ -255,7 +258,7 @@ with subtest("window: waits for every in-use check, then for its quiet minutes, 
 with subtest("asap: waits only for what the release interrupts; one push when it waits long"):
     publish(5, E, rel["sw-other"])
     request(7, E, "asap", [17])
-    roam("running")
+    roam("busy")
     machine.succeed("systemctl start archive-enrich.service")  # in use, but not interrupted
     machine.execute("ssh -tt -o StrictHostKeyChecking=no root@localhost 'sleep 600' >/dev/null 2>&1 &")
     machine.wait_until_fails(checks["logins"])  # window only
@@ -294,7 +297,7 @@ with subtest("a now request made after a hand deploy replaces it, whatever is in
     request(10, G, "window")
     run()
     expect(10, "queued", "waiting for: hand deploy (gen")
-    roam("running")
+    roam("busy")
     request(11, G, "now", [21])
     run()
     expect(10, "success", "switched to 0.1.7 (now)")

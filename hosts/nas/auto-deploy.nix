@@ -43,10 +43,11 @@ let
       config.systemd.package
     ];
     text = ''
-      # An agent run in progress: a conversation whose run is not {"kind":"idle"}. A restart kills it.
+      # An agent run in progress: a conversation whose run is neither {"kind":"idle"} nor {"kind":"stopped"}
+      # (an aborted run; it stays so until the conversation runs again). A restart kills it. No run: in use.
       systemctl is-active --quiet pi-roam.service || exit 0
       if ! runs=$(sqlite3 -readonly -cmd '.timeout 5000' ${lib.escapeShellArg roamStore} \
-        "SELECT count(*) FROM \"pi.sessions.store:pi.sessions.conversations\" WHERE json_extract(run, '\$.kind') IS NOT 'idle'"); then
+        "SELECT count(*) FROM \"pi.sessions.store:pi.sessions.conversations\" WHERE ifnull(json_extract(run, '\$.kind'), 'none') NOT IN ('idle', 'stopped')"); then
         echo "cannot read Roam's store"
         exit 2
       fi
