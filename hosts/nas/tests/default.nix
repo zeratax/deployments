@@ -56,6 +56,8 @@
   dashboard = import ./dashboard.nix { inherit pkgs inputs; };
   # security-watch-scan.nix with a stand-in for collect.py: request, result, and every refusal.
   security-watch-scan = import ./security-watch-scan.nix { inherit pkgs; };
+  # nix-limits.nix: an endless build fails, the box stays usable. Not on the NAS itself.
+  nix-limits = import ./nix-limits.nix { inherit pkgs; };
   # roam/vm.nix: a deploy restarts a VM while Roam keeps reconnecting to it.
   roam-vm-switch = import ./roam-vm-switch.nix { inherit pkgs; };
   # roam/vm.nix: a VM that hangs at its start is killed and started again.

@@ -14,6 +14,7 @@
     inputs.determinate.nixosModules.default
     ./notify.nix # push alerts via Home Assistant; the modules that use it import it as well
     ./base.nix
+    ./nix-limits.nix # what Nix builds may take (CPU, memory, processes)
     ./hardware.nix # imports ./fans.nix
     ./disko.nix
     ./storage.nix
