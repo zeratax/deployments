@@ -10,6 +10,8 @@
 #   atlas/            the Obsidian vault, read-write (pi-roam-vault.nix); folder VMs get parts of it
 #   homeassistant/    the Home Assistant project's folder: what runs on the box (pi-roam-ha-live);
 #                     changes in changes/<slug>, one jj workspace per pull request
+#   esphome/          configurations and secrets of the ESPHome devices that folder's VM may install on
+#                     (roam/homeassistant.nix)
 #   archive-browser/  the Archive Browser project's folder: a clone of its repository, worked on in
 #                     its VM (roam/archive-browser.nix)
 #   archive-backends/ one clone per archiver Archive Browser runs (audiochan, hotaudio, …), made and
@@ -260,6 +262,7 @@ in
     "d ${home}/archive-browser 0700 roam roam -"
     "d ${home}/archive-backends 0700 roam roam -"
     "d ${home}/arr-stack 0700 roam roam -"
+    "d ${home}/esphome 0700 roam roam -"
     "d ${home}/security-watch 0700 roam roam -"
     "d ${home}/projects 0700 roam roam -"
     "d ${home}/.config 0700 roam roam -"
