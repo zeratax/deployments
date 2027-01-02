@@ -103,6 +103,15 @@ def current():
     return machine.succeed("readlink -f /run/current-system").strip()
 
 
+def recorded():
+    return json.loads(machine.succeed(f"runuser -u nobody -- cat {STATE}/running.json"))  # the dashboard is no root
+
+
+def commit(body):
+    """A commit in the stand-in for github.com, its raw text given."""
+    return machine.succeed(f"printf %s {shlex.quote(body)} | git -C /srv/git/zeratax/deployments hash-object -t commit -w --stdin").strip()
+
+
 def hand_switch(path):
     machine.succeed(f"nix-env -p /nix/var/nix/profiles/system --set {path}")
     machine.succeed(f"{path}/bin/switch-to-configuration switch")
@@ -127,6 +136,15 @@ checks = {
         " && cat $(grep -oh '/nix/store/[^ ]*-nas-auto-deploy-checks.tsv' $exe | head -n 1)"
     ).splitlines()
 }
+# D is a real merge commit, as GitHub makes them: only the merged one has jj's change ID in it.
+machine.succeed("git init -q --bare /srv/git/zeratax/deployments && cd /srv/git/zeratax/deployments"
+                " && git config uploadpack.allowAnySHA1InWant true && git config uploadpack.allowFilter true")
+tree = machine.succeed("git -C /srv/git/zeratax/deployments hash-object -t tree -w /dev/null").strip()
+who = "author A <a@example.org> 1798837000 +0000\ncommitter A <a@example.org> 1798837000 +0000\n"
+MAIN = commit(f"tree {tree}\n{who}\nmain\n")
+CHANGE = commit(f"tree {tree}\nparent {MAIN}\n{who}change-id wrtvuqsqrqxkxxxlyqovqzrowkppkyrz\n\nnas: a change\n\nchange-id kkkk\n")
+D = commit(f"tree {tree}\nparent {MAIN}\nparent {CHANGE}\n{who}\nMerge pull request #16\n")
+COMMITS[3] = D
 assert set(checks) == {"archive-jobs", "logins", "roam-run", "vm-testvm"}, checks
 publish(1, A, base)
 
@@ -190,6 +208,8 @@ with subtest("polling: 200 with an ETag, then 304"):
     run()
     codes = [r["code"] for r in requests_log() if r["path"].startswith("/repos/zeratax/deployments/deployments?")]
     assert codes == [200, 304], codes
+    got = recorded()
+    assert (got["system"], got["version"], got["rev"]) == (base, "0.1.1", A) and "commit" not in got, got
 
 with subtest("dry-activate mode: asap waits for the Roam run it would interrupt, then reports"):
     publish(2, B, rel["sw-roam"])
@@ -224,8 +244,11 @@ with subtest("a hand deploy holds every lane until a release is that system"):
     expect(5, "queued", "waiting for: hand deploy (gen")
     wait_pushes("deploys on hold", 1)
     assert current() == rel["sw"]
+    got = recorded()
+    assert (got["system"], got["rev"]) == (rel["sw"], "") and abs(got["since"] - activated) < 60, got
     publish(3, C, rel["sw"])
     run()
+    assert recorded()["rev"] == C, recorded()
     expect(4, "success", "running 0.1.3")
     expect(5, "success", "running 0.1.3")
 
@@ -252,6 +275,13 @@ with subtest("window: waits for every in-use check, then for its quiet minutes, 
     expect(12, "success", "switched to 0.1.4 (window)")
     assert [s["state"] for s in statuses(6)][-2:] == ["in_progress", "success"], statuses(6)
     assert current() == rel["sw-roam"]
+    got = recorded()
+    assert (got["system"], got["version"], got["rev"]) == (rel["sw-roam"], "0.1.4", D), got
+    assert got["merged"] == {"id": CHANGE, "change": "wrtvuqsqrqxkxxxlyqovqzrowkppkyrz", "title": "nas: a change", "at": 1798837000}, got
+    # GitHub's merge has none: jj shows its ID's last 16 bytes, all bits in reverse, in its own letters.
+    bits = f"{int(D[8:], 16):0128b}"[::-1]
+    jj = "".join("zyxwvutsrqponmlk"[int(bits[i:i + 4], 2)] for i in range(0, 128, 4))
+    assert got["commit"]["change"] == jj and got["commit"]["title"] == "Merge pull request #16", (got, jj)
     assert invocation("pi-roam.service") != roam_before
     wait_pushes("switched", 1)
 
@@ -321,12 +351,12 @@ with subtest("a failed unit rolls back, unless a database may have migrated"):
     run()
     expect(13, "failure", "rolled back: switch-to-configuration exited 4")
     wait_pushes("rolled back", 1)
-    assert current() == before
+    assert current() == before and recorded()["system"] == before
     publish(9, I, rel["sw-migrating"])
     request(14, I, "now", [24])
     run()
     expect(14, "failure", "running 0.1.9, but the switch exited 4; not rolled back (immich may have migrated)")
     push = wait_pushes("switched with errors", 1)[0]
     assert "broken.service" in push["message"], push
-    assert current() == rel["sw-migrating"]
+    assert current() == rel["sw-migrating"] and recorded()["rev"] == I
     assert machine.succeed("readlink -f /nix/var/nix/profiles/system").strip() == rel["sw-migrating"]

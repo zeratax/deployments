@@ -150,6 +150,7 @@ let
       pkgs.coreutils
       pkgs.curl
       pkgs.diffutils # cmp
+      pkgs.gitMinimal
       pkgs.gnugrep
       pkgs.gnused
       pkgs.iproute2

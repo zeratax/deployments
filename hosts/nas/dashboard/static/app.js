@@ -782,6 +782,35 @@ function picked() {
   return [el("b", "", `${trail(k.of)}: ${much(k.of.size)}`), ...(k.open ? [button(`Look into ${k.group.name}`, k.open)] : [])];
 }
 
+// ── What is deployed ──
+function deployed() {
+  const d = state.deployed, line = (...parts) => { const p = el("p"); p.append(...parts.filter(Boolean)); return p; };
+  if (d.kind === "unknown") return [line("Just switched, or not looked up yet: known within a few minutes.")];
+  if (d.kind === "hand") return [line(el("b", "", "By hand, no release of main"), el("span", "", `since ${when(d.since)}`))];
+  const link = (text, path) => { const a = el("a", "", text); a.href = `${d.url}/${path}`; a.target = "_blank"; a.rel = "noreferrer"; return a; };
+  const pull = (w) => (w.pr ? link(`#${w.pr}`, `pull/${w.pr}`) : link(w.sha.slice(0, 8), `commit/${w.sha}`));
+  // The IDs as `jj log` shows them, eight characters each.
+  const ids = (name, c) => {
+    const s = el("span"), git = link("", `commit/${c.id}`);
+    git.append(el("code", "", c.id.slice(0, 8)));
+    s.append(`${name}git `, git);
+    if (c.change) s.append(" jj ", el("code", "", c.change.slice(0, 8)));
+    return s;
+  };
+  const commit = d.commit ?? { id: d.rev }, change = d.merged ?? commit, title = el("span");
+  title.append(el("b", "", change.title ?? `Release ${d.version}`));
+  if (d.pr) title.append(" ", pull(d));
+  const out = [line(title, el("span", "", `since ${when(d.since)}`)), line(ids("", change), d.merged && ids("merged as ", commit))];
+  if (d.waiting.length) {
+    const list = el("span");
+    list.append(el("b", "", "Not live yet: "));
+    d.waiting.slice(0, 8).forEach((w, i) => list.append(i ? ", " : "", pull(w)));
+    if (d.waiting.length > 8) list.append(` and ${d.waiting.length - 8} more`);
+    out.push(line(list, el("span", "", d.waiting[0].why || "waiting for the next look")));
+  }
+  return out;
+}
+
 // ── Who is watching ──
 const work = (w) => [w.series, w.season != null && w.episode != null && `S${String(w.season).padStart(2, "0")}E${String(w.episode).padStart(2, "0")}`, w.title].filter(Boolean).join(" ");
 
@@ -882,6 +911,8 @@ function drawState() {
     `up ${uptime(state.host.uptime)}`].filter(Boolean).join(", ");
   $("at").textContent = `updated ${new Date(state.at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
   fill($("host"), tiles());
+  $("deploy").hidden = !state.deployed;
+  if (state.deployed) fill($("deployed"), deployed());
   $("watch").hidden = !state.watching;
   if (state.watching) fill($("watching"), watching());
   drawServices();

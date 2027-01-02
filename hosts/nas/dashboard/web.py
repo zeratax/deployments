@@ -234,6 +234,49 @@ class Usage:
                 "disks": space, "uptime": up}
 
 
+# ── What is deployed ────────────────────────────────────────────────────────────────────────────────
+
+
+def deployed(folder, system="/run/current-system"):
+    """The commit that runs and the merges that don't yet, from what nas-auto-deploy keeps in `folder`.
+    `kind`: release, hand (no release of main) or unknown (just switched: it looks every two minutes)."""
+    def read(name):
+        with open(os.path.join(folder, name), encoding="utf-8") as f:
+            return f.read()
+
+    try:
+        runs = json.loads(read("running.json"))
+    except (OSError, ValueError):
+        runs = {}
+    if runs.get("system") != os.path.realpath(system):
+        return {"kind": "unknown", "waiting": []}
+    if not runs["rev"]:
+        return {"kind": "hand", "since": runs["since"], "waiting": []}
+    out = {"kind": "release", "waiting": [], **{k: runs.get(k) for k in ("version", "rev", "since", "url", "commit", "merged")}}
+    try:
+        requests = json.loads(read("deployments.json"))
+    except (OSError, ValueError):
+        return out
+    prs, merges = {}, {}
+    for r in sorted(requests, key=lambda r: r["created_at"]):  # a later `/deploy` names an old commit again
+        payload = r["payload"] if isinstance(r["payload"], dict) else {}
+        prs.setdefault(r["sha"], (payload.get("prs") or [None])[0])
+        first = merges.get(r["sha"], r)["created_at"]
+        merges[r["sha"]] = {"id": r["id"], "created_at": first}
+    out["pr"] = prs.get(runs["rev"])
+    # Not by the requests' own status: one waits on although its commit was deployed by hand.
+    if out["commit"]:
+        live = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(out["commit"]["at"]))
+        for sha, m in merges.items():
+            if sha != runs["rev"] and m["created_at"] > live:
+                try:
+                    why = read(f"status/{m['id']}").strip().partition(" ")[2]
+                except OSError:
+                    why = ""
+                out["waiting"].insert(0, {"sha": sha, "pr": prs[sha], "why": why})
+    return out
+
+
 # ── Putting it together ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -379,7 +422,7 @@ class Status:
         # A unit may fail for a moment and be tried again (a VM's proxy, before the VM is up).
         failed = {u["unit"]: u for u in failed_units() if u["unit"] not in mine}
         self.failed = {u: self.failed.get(u, now) for u in failed}
-        return {"services": out, "net": net, "ups": ups, "watching": self.watching(), "failed": [u for n, u in failed.items() if now - self.failed[n] >= 60],
+        return {"services": out, "net": net, "ups": ups, "deployed": deployed(self.cfg["deploys"]) if self.cfg["deploys"] else None, "watching": self.watching(), "failed": [u for n, u in failed.items() if now - self.failed[n] >= 60],
                 "problems": problems, "host": self.usage.host(self.cfg["disks"]), "at": now}
 
     def get(self):

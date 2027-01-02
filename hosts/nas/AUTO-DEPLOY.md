@@ -99,6 +99,11 @@ bump PR that `main` has overtaken (someone pushed the bump by hand) is closed by
 `fh apply nixos` does resolve, realise, profile and switch in one command; the deployer runs the steps
 itself so it can check the exact path it is about to activate and roll back.
 
+It also writes down what runs, for the dashboard: `/var/lib/nas-auto-deploy/running.json` holds the
+running system, its release, commit and jj change ID (and those of the merged PR's last commit), or no
+release for a hand deploy. The commit is not in the system itself (`system.configurationRevision`): then
+every commit would be a new system, and merging a hand deploy would never end its hold (step 5).
+
 ### In-use checks
 
 | Check | In use when | Interrupted by a restart or stop of | Lanes |
