@@ -4,7 +4,8 @@
 # VM never holds one. In the VM: http://10.77.4.1:8237 (Sonarr) and :8238 (Radarr).
 #
 # What the list can't do: look into a request's body. /command runs any of the app's tasks, and a title's
-# PUT can change more than its quality profile. And answers pass unchanged: download links in releases
+# PUT can change more than its quality profile. A quality profile's PUT counts for every title that uses
+# it; profiles can't be added or deleted. And answers pass unchanged: download links in releases
 # and history can hold Prowlarr's API key (Prowlarr itself is out of the VM's reach).
 #
 # A Caddy of its own, not a site of the NAS's (caddy.nix): the keys stay out of the process that faces the
@@ -74,13 +75,15 @@ let
           paths [ "command|release|manualimport|queue/grab/ID|queue/grab/bulk|history/failed/ID" ]
         }
       }
-      # A title's quality profile and monitoring; without a query, so never moveFiles=true.
+      # A title's quality profile and monitoring, and an existing quality profile itself (its cutoff);
+      # without a query, so never moveFiles=true.
       @title {
         method PUT
         path_regexp ${
           paths [
             a.title
             a.monitor
+            "qualityprofile/ID"
           ]
         }
         expression {query} == ""
