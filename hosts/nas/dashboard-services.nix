@@ -47,6 +47,7 @@ in
     vpnContainer = "gluetun";
     torrents = "qBittorrent";
     watching = true;
+    deploys = "/var/lib/nas-auto-deploy";
     ups = "ups0";
     space = {
       skip = [

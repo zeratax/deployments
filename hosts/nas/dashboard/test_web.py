@@ -1,4 +1,5 @@
 import http.server
+import json
 import os
 import tempfile
 import threading
@@ -7,7 +8,7 @@ import unittest
 from unittest import mock
 
 import web
-from web import Probe, Usage, allowed, from_page, image_version, judge
+from web import Probe, Usage, allowed, deployed, from_page, image_version, judge
 
 RUNS = {"ActiveState": "active", "SubState": "running", "Result": "success"}
 OFF = {"ActiveState": "inactive", "SubState": "dead", "Result": "success"}
@@ -129,6 +130,57 @@ class Numbers(unittest.TestCase):
         # A label can say nothing, too: then the tag may.
         self.assertEqual(image_version([box("gluetun:v3", "latest")]), "v3")
         self.assertEqual(image_version([box("collector:master", "master")]), "")
+
+
+class Deployed(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = folder.name
+        os.mkdir(f"{self.dir}/status")
+        os.mkdir(f"{self.dir}/system")
+
+    def look(self):
+        return deployed(self.dir, f"{self.dir}/system")
+
+    def write(self, name, what):
+        with open(f"{self.dir}/{name}", "w") as f:
+            f.write(what if isinstance(what, str) else json.dumps(what))
+
+    def runs(self, **kw):
+        self.write("running.json", {"system": os.path.realpath(f"{self.dir}/system"), "version": "0.1.5", "rev": "b" * 40, "since": 7, "url": "https://x/y",
+                                    "commit": {"id": "b" * 40, "change": "k" * 32, "title": "Merge", "at": 1798837733}, "merged": None} | kw)
+
+    def test_unknown_until_looked_up(self):
+        self.assertEqual(self.look(), {"kind": "unknown", "waiting": []})
+        self.runs(system="/nix/store/another")
+        self.assertEqual(self.look()["kind"], "unknown")
+
+    def test_by_hand(self):
+        self.runs(rev="", commit=None)
+        self.assertEqual(self.look(), {"kind": "hand", "since": 7, "waiting": []})
+
+    def test_waiting_is_what_came_after_the_commit(self):
+        def request(i, sha, at, pr):
+            return {"id": i, "sha": sha * 40, "created_at": at, "payload": {"lane": "asap", "prs": [pr] if pr else []}}
+
+        self.runs()  # its commit: 2027-01-01T21:08:53Z
+        self.assertEqual(self.look()["waiting"], [])
+        self.write("deployments.json", [
+            request(5, "a", "2027-01-02T09:00:00Z", 1),  # `/deploy now` on an old one
+            request(4, "d", "2027-01-02T08:00:00Z", None), request(3, "c", "2027-01-01T22:00:00Z", 3),
+            request(2, "b", "2027-01-01T21:09:01Z", 2), request(1, "a", "2027-01-01T20:00:00Z", 1)])
+        # The deployer still says so of the first two, which were switched to by hand.
+        for i in (1, 2, 3):
+            self.write(f"status/{i}", "queued waiting for: a Roam agent run\n")
+        got = self.look()
+        self.assertEqual((got["kind"], got["pr"]), ("release", 2))
+        self.assertEqual(got["waiting"], [{"sha": "d" * 40, "pr": None, "why": ""}, {"sha": "c" * 40, "pr": 3, "why": "waiting for: a Roam agent run"}])
+
+    def test_without_details_nothing_is_guessed(self):
+        self.runs(commit=None)
+        self.write("deployments.json", [{"id": 1, "sha": "c" * 40, "created_at": "2027-01-02T08:00:00Z", "payload": {}}])
+        self.assertEqual(self.look()["waiting"], [])
 
 
 class Probing(unittest.TestCase):

@@ -60,6 +60,13 @@ def state(cfg, outage, watching=True):
                             "free": 3e12 if i == 0 else 3.4e12} for i, d in enumerate(cfg["disks"])]},
         "ups": {"charge": 64 if outage else 100, "runtime": 1500 if outage else 2640, "low": 15, "onBattery": outage, "since": now - 600 if outage else None,
                 "replace": False, "watts": 65},
+        "deployed": {
+            "kind": "release", "version": "0.1.812", "rev": "9c41e07ab2d35f6810c7e94d2b6a8f3051de7c42", "since": now - 9 * 3600, "url": "https://github.com/example/nas", "pr": 318,
+            "commit": {"id": "9c41e07ab2d35f6810c7e94d2b6a8f3051de7c42", "change": "xvsmklyzqropwntuvkrlmsyxqzopwntu", "title": "Merge pull request #318", "at": now - 10 * 3600},
+            "merged": {"id": "27f0b6d8c5a1934e7db2086fa4c95e13078b6da2", "change": "qpvuntsmwlqtkzxyrosnmvulpkwqyzrt", "title": "photos: a nightly check of the thumbnails", "at": now - 11 * 3600},
+            "waiting": [] if not watching else [{"sha": "5" * 40, "pr": 320, "why": "waiting for: someone watching on Jellyfin, a Roam agent run"},
+                                                {"sha": "6" * 40, "pr": 319, "why": "waiting for: someone watching on Jellyfin, a Roam agent run"}],
+        } if not outage else {"kind": "hand", "since": now - 3000, "waiting": []},
         "watching": {
             "now": [
                 {"user": "Anna", "title": "The Long Winter", "series": "Northern Lights", "season": 2, "episode": 5, "device": "Living room TV",

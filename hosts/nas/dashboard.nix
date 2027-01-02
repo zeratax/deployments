@@ -55,6 +55,7 @@ let
         home
         disks
         keepDays
+        deploys
         sites
         addresses
         accessLogs
@@ -255,6 +256,11 @@ in
       type = types.str;
       default = "";
       description = "The UPS's name in NUT, whose server runs here (ups.nix); empty: none.";
+    };
+    deploys = mkOption {
+      type = types.str;
+      default = "";
+      description = "Where nas-auto-deploy keeps what runs and what waits (auto-deploy.sh); empty: not shown.";
     };
     watching = mkOption {
       type = types.bool;

@@ -7,6 +7,7 @@
 #   - a hand deploy holds every lane until a release is that system or a later `now` request
 #   - a release that changes a stateful package is refused; a failed unit rolls back, but not once a
 #     database may have migrated; dry-activate mode switches nothing
+#   - running.json, what the dashboard shows: the release and its commit with jj's change IDs, a hand deploy
 #   - real switches between NixOS systems, with the health check and pushes
 # The releases are variants of the machine's own system (extendModules), registered in its store but
 # not part of its closure. The test script itself is ./auto-deploy.py.
@@ -220,6 +221,7 @@ pkgs.testers.runNixOSTest {
         github = {
           tokenFile = "/run/gh-token";
           apiUrl = "http://127.0.0.1:18080";
+          webUrl = "file:///srv/git"; # the commits it describes for the dashboard
         };
         flakehubApiUrl = "http://127.0.0.1:18080";
         onCalendar = "2099-01-01"; # the test starts each run itself
@@ -264,7 +266,10 @@ pkgs.testers.runNixOSTest {
       };
 
       services.openssh.enable = true;
-      environment.systemPackages = [ pkgs.sqlite ];
+      environment.systemPackages = [
+        pkgs.gitMinimal
+        pkgs.sqlite
+      ];
     };
 
   testScript = builtins.readFile ./auto-deploy.py;

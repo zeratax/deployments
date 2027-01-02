@@ -169,6 +169,105 @@ generation_of() {
   done | sort -n | tail -n 1
 }
 
+# list_releases: fills `releases`, newest first: "VERSION REVISION COMMIT_COUNT". Fails when FlakeHub
+# does not answer. Asked once per run.
+releases=()
+releases_known=false
+list_releases() {
+  $releases_known && return 0
+  fh list releases "$flake_name" --json > "$tmp/releases" 2> "$tmp/fh-error" || return 1
+  mapfile -t releases < <(jq -r --arg v "$flake_version" --argjson n "$lookback" '
+    if type == "array" then . else [] end
+    | map(select(.simplified_version == $v or (.simplified_version | startswith($v + "."))))
+    | map(select(.revision | test("^[0-9a-f]{40}$")))
+    | sort_by(.commit_count // 0) | reverse | .[:$n][]
+    | "\(.simplified_version) \(.revision) \(.commit_count // 0)"' "$tmp/releases" 2> /dev/null || true)
+  releases_known=true
+}
+
+# --- what runs, for the dashboard -----------------------------------------------------------------
+
+# $state/running.json: the running system, the release it is, and that release's commit. The system
+# itself can't know its commit: a release that changes nothing would be another system, and a hand deploy
+# would never be the release it was merged as. Nothing here may stop a deploy.
+
+# change_id GITDIR COMMIT: the change ID jj shows. jj writes it into the commits it makes; for others,
+# GitHub's merges among them, it is the last 16 bytes of the commit's ID with their bits in reverse.
+change_id() {
+  local id
+  id=$(git -C "$1" cat-file commit "$2" | sed -n '/^$/q; s/^change-id \([k-z]*\)$/\1/p')
+  if [ -z "$id" ]; then
+    id=$(rev <<< "${2:8}" | tr 0-9a-f zrvnxptlyqumwosk)
+  fi
+  printf '%s\n' "$id"
+}
+
+# commit_json GITDIR COMMIT
+commit_json() {
+  jq -nc --arg id "$2" --arg change "$(change_id "$1" "$2")" \
+    --arg title "$(git -C "$1" log -1 --format=%s "$2")" --argjson at "$(git -C "$1" log -1 --format=%ct "$2")" \
+    '{id: $id, change: $change, title: $title, at: $at}'
+}
+
+# describe REV: the commit, and for a merge what it merged, as JSON. From the public repository, without
+# the token and without any files.
+describe() {
+  local dir=$tmp/commits.git merged=null
+  git init --quiet --bare "$dir" || return 1
+  GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$dir" fetch --quiet --depth=2 --filter=tree:0 "$web/$repo" "$1" || return 1
+  if git -C "$dir" rev-parse --quiet --verify "$1^2" > /dev/null; then
+    merged=$(commit_json "$dir" "$(git -C "$dir" rev-parse "$1^2")") || return 1
+  fi
+  commit_json "$dir" "$1" | jq -c --argjson merged "$merged" '{commit: ., merged: $merged}'
+}
+
+# record SYSTEM VERSION REV: VERSION and REV are empty for a hand deploy.
+record() {
+  local since link details='{}'
+  if [ "$(jq -r '"\(.system) \(.rev)"' "$state/running.json" 2> /dev/null)" = "$1 $3" ]; then
+    jq -e '.rev == "" or .commit != null' "$state/running.json" > /dev/null && return 0
+    since=$(jq .since "$state/running.json")
+  elif [ "$(jq -r .system "$state/running.json" 2> /dev/null)" = "$1" ]; then
+    since=$now # the same system, now also as a later release
+  else
+    link=/nix/var/nix/profiles/system-$(generation_of "$1")-link
+    since=$(stat -c %Y "$link" 2> /dev/null || echo "$now")
+  fi
+  if [ -n "$3" ] && ! details=$(describe "$3"); then
+    echo "no details of commit ${3:0:7} from $web/$repo; trying again next time" >&2
+    details='{}'
+  fi
+  jq -n --arg system "$1" --arg version "$2" --arg rev "$3" --argjson since "$since" --arg url "$web/$repo" \
+    --argjson details "$details" \
+    '{system: $system, version: $version, rev: $rev, since: $since, url: $url} + $details' > "$state/running.json.new" \
+    && mv "$state/running.json.new" "$state/running.json"
+}
+
+# record_running: find out which release runs, unless that is known.
+record_running() {
+  local system entry v r known
+  system=$(readlink -f /run/current-system)
+  known=$(jq -r --arg s "$system" 'select(.system == $s and .rev != "") | "\(.version) \(.rev)"' "$state/running.json" 2> /dev/null || true)
+  if [ -n "$known" ]; then
+    read -r v r <<< "$known"
+    record "$system" "$v" "$r"
+    return
+  fi
+  list_releases && [ ${#releases[@]} -gt 0 ] || return 0
+  for entry in "${releases[@]}"; do
+    read -r v r _ <<< "$entry"
+    if [ "$(resolve "$v" 2> /dev/null)" = "$system" ]; then
+      record "$system" "$v" "$r"
+      return
+    fi
+  done
+  # Only when FlakeHub resolves at all: no answer is no hand deploy.
+  read -r v _ <<< "${releases[0]}"
+  if resolve "$v" > /dev/null 2>&1; then
+    record "$system" "" ""
+  fi
+}
+
 # --- in-use checks --------------------------------------------------------------------------------
 
 interrupted=()
@@ -294,6 +393,8 @@ done < <(jq -r --argjson creators "$creators_json" --argjson cutoff "$cutoff" '
         | map(tostring | select(test("^[0-9]+$"))) | join(",") | if . == "" then "-" else . end) ]
   | @tsv' "$state/deployments.json")
 
+record_running || true
+
 if [ ${#pending[@]} -eq 0 ]; then
   rm -f "$state/busy-at" "$state/asap-since"
   exit 0
@@ -313,20 +414,13 @@ done
 
 # --- 3. the release -------------------------------------------------------------------------------
 
-if ! fh list releases "$flake_name" --json > "$tmp/releases" 2> "$tmp/fh-error"; then
+if ! list_releases; then
   cat "$tmp/fh-error" >&2
   notify_once login-warned "FlakeHub login needed" \
     "fh list releases failed (expired or missing login?). As root: determinate-nixd login" failed
   queue "FlakeHub (no answer; login?)" "${pending[@]}"
   exit 0
 fi
-# Newest first: "VERSION REVISION COMMIT_COUNT".
-mapfile -t releases < <(jq -r --arg v "$flake_version" --argjson n "$lookback" '
-  if type == "array" then . else [] end
-  | map(select(.simplified_version == $v or (.simplified_version | startswith($v + "."))))
-  | map(select(.revision | test("^[0-9a-f]{40}$")))
-  | sort_by(.commit_count // 0) | reverse | .[:$n][]
-  | "\(.simplified_version) \(.revision) \(.commit_count // 0)"' "$tmp/releases" 2> /dev/null || true)
 if [ ${#releases[@]} -eq 0 ]; then
   queue "the first release of main" "${pending[@]}"
   exit 0
@@ -390,6 +484,7 @@ done
 echo "release $new_version ($new) covers ${#covered[@]} request(s), lane $lane${prs:+: $prs}"
 
 if [ "$new" = "$cur" ]; then
+  record "$new" "$new_version" "$new_rev" || true
   finish_all success "running $new_version" "${covered[@]}"
   exit 0
 fi
@@ -522,6 +617,7 @@ ip -4 -o addr show dev "$health_interface" | grep -q ' inet ' \
 # A unit failed, but the box is reachable and a database may be migrated already: the old version could
 # not read it. Stay on the new release and ask for a person.
 if [ -z "$problem" ] && [ "$rc" -ne 0 ] && [ -n "$migrating" ]; then
+  record "$new" "$new_version" "$new_rev" || true
   failed=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | paste -sd' ')
   finish_all failure "running $new_version, but the switch exited $rc; not rolled back ($migrating may have migrated)" \
     "${covered[@]}"
@@ -541,6 +637,7 @@ if [ -n "$problem" ]; then
   exit 0
 fi
 
+record "$new" "$new_version" "$new_rev" || true
 finish_all success "switched to $new_version ($lane)" "${covered[@]}"
 msg="Now on $new_version ($lane lane)."
 if [ "$(readlink -f "$cur/kernel")" != "$(readlink -f "$new/kernel")" ]; then
